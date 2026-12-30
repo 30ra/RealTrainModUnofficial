@@ -59,7 +59,7 @@ public class InstalledObjectBlockEntityRenderer implements BlockEntityRenderer<I
             return;
         }
         if (definition.getModelFile() != null && !definition.getModelFile().isBlank()) {
-            MqoModelLoader.MqoModel model = MqoModelLoader.loadModelForObject(definition);
+            MqoModelLoader.MqoModel model = asyncrail.Assets.rendering(() -> MqoModelLoader.loadModelForObject(definition));
             if (model != null) {
                 boolean pushed = false;
                 try {
@@ -489,7 +489,7 @@ public class InstalledObjectBlockEntityRenderer implements BlockEntityRenderer<I
         String signTexture = definition.getSignTexture();
         ResourceLocation texture = signTexture == null || signTexture.isBlank()
             ? null
-            : MqoModelLoader.resolvePackTexture(definition.getPackName(), signTexture);
+            : asyncrail.Signs.resolve(definition.getPackName(), signTexture);
 
         // Legacy behavior.
         boolean hanging = blockEntity.getLevel() != null
@@ -565,7 +565,7 @@ public class InstalledObjectBlockEntityRenderer implements BlockEntityRenderer<I
         String signTexture = definition.getSignTexture();
         ResourceLocation texture = signTexture == null || signTexture.isBlank()
             ? null
-            : MqoModelLoader.resolvePackTexture(definition.getPackName(), signTexture);
+            : asyncrail.Signs.resolve(definition.getPackName(), signTexture);
         if (texture == null) {
             renderSignboardOutline(definition, poseStack, buffer);
             return;

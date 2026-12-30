@@ -868,7 +868,9 @@ public final class MqoModelLoader {
             }
             LinkedHashSet<Path> candidates = new LinkedHashSet<>();
             try {
-                Path gameDir = Minecraft.getInstance().gameDirectory.toPath();
+                var client = Minecraft.getInstance();
+                if (client == null) return List.of(); // Retry after client initialization.
+                Path gameDir = client.gameDirectory.toPath();
                 addPackCandidates(candidates, gameDir);
                 addPackCandidates(candidates, gameDir.resolve("mods"));
                 addPackCandidates(candidates, gameDir.resolve("mods").resolve("modelpacks"));

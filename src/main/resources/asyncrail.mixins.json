@@ -1,0 +1,29 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "asyncrail.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "Draw",
+    "BatchView",
+    "BuilderBake",
+    "ZipLookup",
+    "Models",
+    "Rails",
+    "PartView",
+    "SourceView",
+    "SinkView",
+    "Selectors",
+    "DrawView",
+    "VboAccess",
+    "ImageAccess",
+    "TextureRegistry",
+    "VboLifecycle",
+    "TextureAccess",
+    "TextureLifecycle",
+    "TextureStorage"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

@@ -113,6 +113,7 @@ public final class RailDrawQueue {
         boolean applied = false;
         boolean lightsRotated = false;
         try {
+            asyncrail.Regions.plan(type, shader, draws);
             for (Draw draw : draws) {
                 if (draw.vbo().isInvalid()) {
                     continue;
@@ -131,9 +132,10 @@ public final class RailDrawQueue {
                     lightsRotated = draw.normal() != null;
                 }
                 draw.vbo().bind();
-                draw.vbo().draw();
+                if (!asyncrail.Regions.draw(draw.vbo())) draw.vbo().draw();
             }
         } finally {
+            asyncrail.Regions.end();
             VertexBuffer.unbind();
             if (applied) {
                 shader.clear();

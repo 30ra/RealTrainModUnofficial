@@ -86,6 +86,11 @@ public final class ScriptUtil {
         }
     }
 
+    /** A script evaluation may replace or remove previously cached callbacks. */
+    public static void invalidateFunctions(ScriptEngine engine) {
+        FN_CACHE.remove(engine);
+    }
+
     public static Object doScriptFunction(ScriptEngine se, String func, Object... args) {
         if ("init".equals(func) && se != null) {
             FN_CACHE.remove(se);

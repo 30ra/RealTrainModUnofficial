@@ -1153,7 +1153,7 @@ public final class VehicleScriptRenderers {
         String key = groupName == null ? "" : groupName;
         FlatGroupEntry entry = byName.get(key);
         long tick = currentClientTick();
-        if (entry != null && entry.verifiedTick == tick) {
+        if (tick != Long.MIN_VALUE && entry != null && entry.verifiedTick == tick) {
             return entry;
         }
         GroupObject group = null;
@@ -1181,7 +1181,8 @@ public final class VehicleScriptRenderers {
     }
 
     private static long currentClientTick() {
-        var level = net.minecraft.client.Minecraft.getInstance().level;
+        var client = net.minecraft.client.Minecraft.getInstance();
+        var level = client == null ? null : client.level;
         return level != null ? level.getGameTime() : Long.MIN_VALUE;
     }
 

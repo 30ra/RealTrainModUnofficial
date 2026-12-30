@@ -91,7 +91,7 @@ public class RtmTrainRenderer extends EntityRenderer<EntityTrain> {
             poseStack.popPose();
             return;
         }
-        MqoModelLoader.MqoModel model = MqoModelLoader.loadModelForVehicle(def);
+        MqoModelLoader.MqoModel model = asyncrail.Assets.rendering(() -> MqoModelLoader.loadModelForVehicle(def));
         if (model == null) {
             return;
         }

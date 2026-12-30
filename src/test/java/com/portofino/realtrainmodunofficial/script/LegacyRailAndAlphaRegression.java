@@ -24,11 +24,11 @@ public final class LegacyRailAndAlphaRegression {
         var renderer=new RailPartsRenderer(); renderer.setScript(script);
         check(renderer.shouldRenderObject(null,"base",21,20) && !renderer.shouldRenderObject(null,"base",21,19),"script end trimming receives logical count and index");
         String standard;
-        try(var input=LegacyRailAndAlphaRegression.class.getResourceAsStream("/assets/minecraft/scripts/RenderRailStandard.js")) {
+        try(var input=com.portofino.realtrainmodunofficial.util.BundledResourceStreams.open(LegacyRailAndAlphaRegression.class,"/assets/minecraft/scripts/RenderRailStandard.js")) {
             standard=new String(input.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
         }
         String prepared=PackScriptSource.prepare(standard,"scripts/RenderRailStandard.js",path->{
-            try(var input=LegacyRailAndAlphaRegression.class.getResourceAsStream("/assets/minecraft/"+path)) {
+            try(var input=com.portofino.realtrainmodunofficial.util.BundledResourceStreams.open(LegacyRailAndAlphaRegression.class,"/assets/minecraft/"+path)) {
                 return input==null?null:input.readAllBytes();
             } catch(java.io.IOException exception) { throw new RuntimeException(exception); }
         });
@@ -77,11 +77,11 @@ public final class LegacyRailAndAlphaRegression {
     }
     private static void checkFullSwitchScript(String file) throws Exception {
         String source;
-        try(var input=LegacyRailAndAlphaRegression.class.getResourceAsStream("/assets/minecraft/scripts/"+file)) {
+        try(var input=com.portofino.realtrainmodunofficial.util.BundledResourceStreams.open(LegacyRailAndAlphaRegression.class,"/assets/minecraft/scripts/"+file)) {
             source=new String(input.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
         }
         var prepared=PackScriptSource.prepare(source,"scripts/"+file,path->{
-            try(var input=LegacyRailAndAlphaRegression.class.getResourceAsStream("/assets/minecraft/"+path)) {return input==null?null:input.readAllBytes();}
+            try(var input=com.portofino.realtrainmodunofficial.util.BundledResourceStreams.open(LegacyRailAndAlphaRegression.class,"/assets/minecraft/"+path)) {return input==null?null:input.readAllBytes();}
             catch(java.io.IOException e){throw new RuntimeException(e);}
         });
         var engine=jp.ngt.ngtlib.io.ScriptUtil.doScript("var GL11=Java.type('jp.ngt.ngtlib.renderer.GL11Facade');\n"+prepared,file);

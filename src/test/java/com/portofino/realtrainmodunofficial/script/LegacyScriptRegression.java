@@ -66,7 +66,7 @@ public final class LegacyScriptRegression {
         // ModelSetBase が本家と同じく serverSE を構築時に読み込むこと。
         jp.ngt.rtm.modelpack.cfg.TrainConfig serverCfg = new jp.ngt.rtm.modelpack.cfg.TrainConfig();
         serverCfg.trainName = "script-load-test";
-        serverCfg.serverScriptPath = "scripts/server/223.js";
+        serverCfg.serverScriptPath = "scripts/server/rtmu_regression.js";
         serverCfg.init();
         jp.ngt.rtm.modelpack.modelset.ModelSetTrain serverSet = new jp.ngt.rtm.modelpack.modelset.ModelSetTrain(serverCfg);
         equal(true, serverSet.serverSE != null);

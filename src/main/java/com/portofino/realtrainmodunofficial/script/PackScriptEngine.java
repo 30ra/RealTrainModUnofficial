@@ -48,12 +48,20 @@ public final class PackScriptEngine extends AbstractScriptEngine implements Invo
 
     @Override
     public Object eval(String script, ScriptContext context) throws ScriptException {
-        return Shared.ENGINE.eval(script, context);
+        try {
+            return Shared.ENGINE.eval(script, context);
+        } finally {
+            jp.ngt.ngtlib.io.ScriptUtil.invalidateFunctions(PackScriptEngine.this);
+        }
     }
 
     @Override
     public Object eval(Reader reader, ScriptContext context) throws ScriptException {
-        return Shared.ENGINE.eval(reader, context);
+        try {
+            return Shared.ENGINE.eval(reader, context);
+        } finally {
+            jp.ngt.ngtlib.io.ScriptUtil.invalidateFunctions(PackScriptEngine.this);
+        }
     }
 
     @Override
@@ -72,7 +80,11 @@ public final class PackScriptEngine extends AbstractScriptEngine implements Invo
         return new CompiledScript() {
             @Override
             public Object eval(ScriptContext context) throws ScriptException {
-                return compiled.eval(context);
+                try {
+                    return compiled.eval(context);
+                } finally {
+                    jp.ngt.ngtlib.io.ScriptUtil.invalidateFunctions(PackScriptEngine.this);
+                }
             }
 
             @Override

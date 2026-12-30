@@ -65,7 +65,7 @@ public class RailCoreBlockEntityRenderer implements BlockEntityRenderer<TileEnti
     private static void renderOne(TileEntityLargeRailCore be, RailMap[] maps, int index, RailDefinition def,
                                   float partialTick, PoseStack poseStack, MultiBufferSource buffer,
                                   int packedLight, int packedOverlay) {
-        MqoModelLoader.MqoModel model = MqoModelLoader.loadModelForRail(def);
+        MqoModelLoader.MqoModel model = asyncrail.Assets.rendering(() -> MqoModelLoader.loadModelForRail(def));
         if (model != null) {
             RailScriptRenderers.render(be, maps, index, def, model, partialTick,
                 poseStack, buffer, packedLight, packedOverlay);
