@@ -131,7 +131,7 @@ public abstract class EntityTrainBase extends EntityVehicleBase<TrainConfig> {
     }
 
     @Override
-    protected float getMoveDir() {
+    public float getMoveDir() {
         int i = this.getTrainDirection();
         if (this.getBogie(i) != null) {
             boolean b0 = this.getBogie(i).isFront();
@@ -376,6 +376,7 @@ public abstract class EntityTrainBase extends EntityVehicleBase<TrainConfig> {
         nbt.putString("byteArray", this.entityData.get(DATA_BYTE_ARRAY));
         nbt.putByte("cabDir", this.entityData.get(DATA_CAB_DIR));
         nbt.putString("modelName", this.getModelName());
+        nbt.put("State", this.getResourceState().writeToNBT());
     }
 
     private void writeFormationData(CompoundTag nbt) {
@@ -398,6 +399,8 @@ public abstract class EntityTrainBase extends EntityVehicleBase<TrainConfig> {
         this.entityData.set(DATA_BYTE_ARRAY, nbt.getString("byteArray"));
         this.entityData.set(DATA_CAB_DIR, nbt.getByte("cabDir"));
         this.setModelName(nbt.getString("modelName"));
+        this.getResourceState().readFromNBT(nbt.getCompound("State"));
+        this.updateCollisionSize();
         // from sync /
         this.entityData.set(DATA_YAW, this.getYRot());
         this.entityData.set(DATA_PITCH, this.getXRot());
@@ -410,8 +413,11 @@ public abstract class EntityTrainBase extends EntityVehicleBase<TrainConfig> {
         int size = nbt.getInt("FormationSize");
         FormationManager fm = FormationManager.getInstance(this.level().isClientSide);
         Formation f0 = fm.getFormation(id);
-        if (f0 == null) {
-            if (nbt.contains("FormationId")) {
+        if (f0 == null || pos < 0 || pos >= f0.size()) {
+            if (f0 != null) {
+                // 読み込まれていない間に編成が短くなった
+                this.formation = fm.createNewFormation(this);
+            } else if (nbt.contains("FormationId")) {
                 this.formation = fm.createNewFormation(this, id, pos, dir, size);
             } else {
                 this.formation = fm.createNewFormation(this);
@@ -425,6 +431,9 @@ public abstract class EntityTrainBase extends EntityVehicleBase<TrainConfig> {
     @Override
     public void remove(RemovalReason reason) {
         super.remove(reason);
+        if (this.level().isClientSide && this.formation != null) {
+            this.formation.forgetTrain(this);
+        }
         // chunk ( chunk )
         if (!this.level().isClientSide && this.chunkLoaderLastChunk != Long.MIN_VALUE) {
             com.portofino.realtrainmodunofficial.world.TrainChunkLoader.release(this, this.chunkLoaderLastChunk);
@@ -458,15 +467,11 @@ public abstract class EntityTrainBase extends EntityVehicleBase<TrainConfig> {
             this.getSoundUpdater().update();
             // : player vehicle movement ( )
             com.portofino.realtrainmodunofficial.client.StandingRideClient.tick(this);
-            // ★client script flag=1 value server
-            this.syncDataMapToServer();
         } else {
-            // DataMap serverscript fromsync
             this.tickServerScript();
             // ATS : vehicle down rail signal State_Signal (original…
             this.updateRailSignalPickup();
             this.syncFormationData();
-            this.syncDataMap();
         }
     }
 
@@ -506,30 +511,6 @@ public abstract class EntityTrainBase extends EntityVehicleBase<TrainConfig> {
         }
         // Legacy behavior: use the same executer flow for parity
         this.scriptExecuter.updateScript(engine, this);
-    }
-
-    /** server: DataMap flag=1 write (ATSA HUD info ) … */
-    /** client → server script flag=1 value vehicle reflect */
-    private void syncDataMapToServer() {
-        java.util.Map<String, Object> pending = this.getResourceState().getDataMap().drainPendingSync();
-        if (pending.isEmpty()) {
-            return;
-        }
-        java.util.Map<String, String> encoded = new java.util.HashMap<>(pending.size());
-        pending.forEach((k, v) -> encoded.put(k, jp.ngt.rtm.modelpack.state.DataMap.encodeSyncedValue(v)));
-        net.neoforged.neoforge.network.PacketDistributor.sendToServer(
-                new com.portofino.realtrainmodunofficial.network.DataMapClientSyncPayload(this.getId(), encoded));
-    }
-
-    private void syncDataMap() {
-        java.util.Map<String, Object> pending = this.getResourceState().getDataMap().drainPendingSync();
-        if (pending.isEmpty()) {
-            return;
-        }
-        java.util.Map<String, String> encoded = new java.util.HashMap<>(pending.size());
-        pending.forEach((k, v) -> encoded.put(k, jp.ngt.rtm.modelpack.state.DataMap.encodeSyncedValue(v)));
-        net.neoforged.neoforge.network.PacketDistributor.sendToPlayersTrackingEntity(this,
-                new com.portofino.realtrainmodunofficial.network.DataMapSyncPayload(this.getId(), encoded));
     }
 
     private long lastSyncedFormationId = Long.MIN_VALUE;
@@ -577,6 +558,9 @@ public abstract class EntityTrainBase extends EntityVehicleBase<TrainConfig> {
     /** client: formation from Formation */
     private void applyClientFormationData(String data) {
         if (data == null || data.isEmpty()) {
+            if (this.formation != null) {
+                this.formation.forgetTrain(this);
+            }
             this.formation = null;
             return;
         }
@@ -601,6 +585,9 @@ public abstract class EntityTrainBase extends EntityVehicleBase<TrainConfig> {
         }
         FormationManager fm = FormationManager.getInstance(true);
         Formation f = fm.getFormation(id);
+        if (this.formation != null && this.formation != f) {
+            this.formation.forgetTrain(this);
+        }
         if (f == null) {
             // formation 1 client
             this.formation = fm.createNewFormation(this, id, pos, dir, size);
@@ -720,6 +707,11 @@ public abstract class EntityTrainBase extends EntityVehicleBase<TrainConfig> {
     }
 
     protected void updateSpeed() {
+        if (this.atsBraking) {
+            this.updateAtsBrake();
+            return;
+        }
+
         int notch = this.getNotch();
 
         float speed = this.trainSpeed;
@@ -1044,13 +1036,18 @@ public abstract class EntityTrainBase extends EntityVehicleBase<TrainConfig> {
 
     protected InteractionResult interactTrain(EntityBogie bogie, Player player) {
         if (!this.level().isClientSide) {
-            int id1 = bogie.getBogieId();
-            net.minecraft.world.item.ItemStack itemstack = player.getMainHandItem();
-            if (!itemstack.isEmpty() && itemstack.getItem() instanceof com.portofino.realtrainmodunofficial.item.CrowbarItem) {
-                if (player.getCooldowns().isOnCooldown(itemstack.getItem())) {
+            // 本家 riddenByEntity: 他の人が運転台にいる車両は操作できない (座席の客は数えない)
+            for (Entity rider : this.getPassengers()) {
+                if (rider != player && !this.hasSeat(rider)) {
                     return InteractionResult.SUCCESS;
                 }
-                player.getCooldowns().addCooldown(itemstack.getItem(), 5);
+            }
+            int id1 = bogie.getBogieId();
+            net.minecraft.world.item.ItemStack itemstack = player.getMainHandItem();
+            // バールは本家と同じ。レンチは連結モードと自動連結だけで、連結解除はしない。
+            boolean wrench = itemstack.getItem() instanceof com.portofino.realtrainmodunofficial.item.RtmWrenchItem
+                && id1 >= 0 && this.getConnectedTrain(id1) == null;
+            if (wrench || itemstack.getItem() instanceof com.portofino.realtrainmodunofficial.item.CrowbarItem) {
                 if (id1 >= 0) {
                     if (this.getConnectedTrain(id1) == null) {
                         if (bogie.isActivated) {
@@ -1164,7 +1161,12 @@ public abstract class EntityTrainBase extends EntityVehicleBase<TrainConfig> {
             int id2 = par2.getBogieId();
             if (id1 >= 0 && id2 >= 0 && this.getConnectedTrain(id1) == null && par2.getTrain().getFormation() != null) {
                 this.formation.connectTrain(this, par2.getTrain(), id1, id2, par2.getTrain().getFormation());
-                this.level().levelEvent(1022, this.blockPosition(), 0);
+                this.level().levelEvent(1022, par1.blockPosition(), 0);
+                Player driver = this.getFirstPassenger() instanceof Player p0 ? p0
+                    : par2.getTrain().getFirstPassenger() instanceof Player p1 ? p1 : null;
+                if (driver != null) {
+                    jp.ngt.ngtlib.io.NGTLog.sendChatMessage(driver, "message.train.concatenated");
+                }
             }
         }
     }
@@ -1221,6 +1223,49 @@ public abstract class EntityTrainBase extends EntityVehicleBase<TrainConfig> {
     public void setBogie(int id, EntityBogie bogie) {
         this.bogieController.setBogie(id, bogie);
         this.entityData.set(id == 0 ? DATA_BOGIE0 : DATA_BOGIE1, bogie.getId());
+        if (this.collisionWidth > 0.0F) {
+            bogie.setBogieSize(this.collisionWidth, TRAIN_HEIGHT);
+        }
+    }
+
+    /** サーバー側の当たり判定の幅。0 = 既定 */
+    private float collisionWidth;
+
+    @Override
+    public void onModelChanged() {
+        super.onModelChanged();
+        this.updateCollisionSize();
+    }
+
+    /** 台車間や車体が短い車両は当たり判定も小さくする (本家 onModelChanged) */
+    private void updateCollisionSize() {
+        if (this.level().isClientSide) {
+            return;
+        }
+        TrainConfig cfg = this.getConfig();
+        float[][] pos = cfg.getBogiePos();
+        float half = Math.abs(pos[0][2] - pos[1][2]) * 0.5F;
+        float body = (float) (cfg.trainDistance / 3.0D * 2.0D);
+        float width = Math.min(TRAIN_WIDTH, Math.min(half, body));
+        if (width <= 0.0F) {
+            width = TRAIN_WIDTH;
+        }
+        if (width != this.collisionWidth) {
+            this.collisionWidth = width;
+            this.refreshDimensions();
+        }
+        for (int i = 0; i < 2; i++) {
+            EntityBogie bogie = this.bogieController.getBogie(i);
+            if (bogie != null) {
+                bogie.setBogieSize(width, TRAIN_HEIGHT);
+            }
+        }
+    }
+
+    @Override
+    public net.minecraft.world.entity.EntityDimensions getDimensions(net.minecraft.world.entity.Pose pose) {
+        return this.collisionWidth <= 0.0F ? super.getDimensions(pose)
+            : net.minecraft.world.entity.EntityDimensions.scalable(this.collisionWidth, TRAIN_HEIGHT);
     }
 
     
@@ -1478,14 +1523,19 @@ public abstract class EntityTrainBase extends EntityVehicleBase<TrainConfig> {
 
     /** EntityVehicleBase.syncVehicleState: client */
     public void syncVehicleState(TrainState.TrainStateType type, byte data) {
-        if (type != null && !this.level().isClientSide) {
-            this.setTrainStateData(type.id, data);
+        if (type != null) {
+            this.syncTrainStateData(type.id, data);
         }
     }
 
     /** EntityTrainBase.syncNotch: value */
     public void syncNotch(int notchInc) {
-        if (notchInc != 0 && !this.level().isClientSide) {
+        if (notchInc == 0) {
+            return;
+        }
+        if (this.level().isClientSide) {
+            this.sendControl("sync_notch", notchInc);
+        } else {
             this.addNotch(null, notchInc);
         }
     }
@@ -1541,7 +1591,16 @@ public abstract class EntityTrainBase extends EntityVehicleBase<TrainConfig> {
 
     /** originalsyncTrainStateData: client from statesync */
     public void syncTrainStateData(int id, byte data) {
-        this.setTrainStateData(id, data);
+        if (this.level().isClientSide) {
+            this.sendControl("sync_state", id << 8 | data & 0xFF);
+        } else {
+            this.setTrainStateData(id, data);
+        }
+    }
+
+    private void sendControl(String action, int value) {
+        net.neoforged.neoforge.network.PacketDistributor.sendToServer(
+                new com.portofino.realtrainmodunofficial.network.TrainControlPayload(this.getId(), action, value));
     }
 
     /** originalsetSignal2: State_Signal directly */
@@ -1571,5 +1630,65 @@ public abstract class EntityTrainBase extends EntityVehicleBase<TrainConfig> {
     public String getSubType() {
         TrainConfig cfg = this.getConfig();
         return cfg != null ? cfg.getSubType() : "";
+    }
+
+    // ---- 1.12.2 本家の EntityTrainBase にあるメソッド ----
+
+    private static final float ATS_DECEL_FALLBACK = 0.005F;
+    private boolean atsBraking;
+    private float atsTargetSpeed;
+    private float atsDecelPerTick;
+
+    /** targetSpeed まで ATS で減速する。releaseAtsBrake() まで続く */
+    public void engageAtsBrake(float targetSpeed) {
+        if (this.isControlCar()) {
+            this.atsBraking = true;
+            this.atsTargetSpeed = targetSpeed;
+            float[] decels = this.getConfig().deccelerations;
+            float decel = decels == null || decels.length == 0 ? 0.0F
+                    : Math.abs(decels[Math.max(decels.length - 2, 0)]);
+            this.atsDecelPerTick = decel > 0.0F ? decel : ATS_DECEL_FALLBACK;
+        }
+    }
+
+    public void releaseAtsBrake() {
+        if (this.isControlCar()) {
+            this.atsBraking = false;
+        }
+    }
+
+    public boolean isAtsBraking() {
+        return this.atsBraking;
+    }
+
+    private void updateAtsBrake() {
+        if (this.level().isClientSide || !this.isControlCar()) {
+            return;
+        }
+        float current = this.getSpeed();
+        float limit = Math.abs(this.atsTargetSpeed);
+        if (Math.abs(current) > limit + 1.0E-3F) {
+            float sign = Math.signum(current);
+            float ratio = Math.min(1.0F, Math.abs(current - this.atsTargetSpeed) / 0.05F);
+            float next = current - sign * this.atsDecelPerTick * (0.3F + 0.7F * ratio);
+            this.setSpeed(Math.signum(next) != sign || Math.abs(next) < limit ? this.atsTargetSpeed : next);
+        } else if (Math.abs(current) > limit) {
+            this.setSpeed(Math.signum(current) * limit);
+        }
+    }
+
+    public void setEmergencyBrake() {
+        this.setEBNotch();
+    }
+
+    /** 台車のエンティティ ID。無ければ 0 */
+    public int getBogieEntityId(int bogieId) {
+        EntityBogie bogie = this.getBogie(bogieId);
+        return bogie == null ? 0 : bogie.getId();
+    }
+
+    @Override
+    public float getVehicleYOffset() {
+        return TRAIN_HEIGHT;
     }
 }

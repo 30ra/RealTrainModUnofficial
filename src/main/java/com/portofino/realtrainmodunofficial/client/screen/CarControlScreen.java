@@ -1,5 +1,6 @@
 package com.portofino.realtrainmodunofficial.client.screen;
 
+import com.portofino.realtrainmodunofficial.client.screen.widget.PlainText;
 import com.portofino.realtrainmodunofficial.entity.CarEntity;
 import com.portofino.realtrainmodunofficial.vehicle.VehicleDefinition;
 import com.portofino.realtrainmodunofficial.vehicle.VehicleRegistry;
@@ -71,12 +72,12 @@ public class CarControlScreen extends RtmScreen {
 
     /** value write (syncFlag=1 → server sync) */
     private void set(int index, int value) {
-        this.car.getResourceState().getDataMap().setInt("Button" + index, value, 1);
+        this.car.getResourceState().getDataMap().setInt("Button" + index, value, 3);
     }
 
     @Override
     public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
         super.render(g, mouseX, mouseY, partialTick);
-        g.drawCenteredString(this.font, this.title, this.width / 2, 16, 0xFFFFFF);
+        PlainText.centered(g, this.font, this.title, this.width / 2, 16, 0xFFFFFF);
     }
 }

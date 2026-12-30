@@ -5,7 +5,6 @@ import com.portofino.realtrainmodunofficial.RealTrainModUnofficialBlockEntities;
 import com.portofino.realtrainmodunofficial.RealTrainModUnofficialItems;
 import com.portofino.realtrainmodunofficial.blockentity.InstalledObjectBlockEntity;
 import com.portofino.realtrainmodunofficial.installedobject.InstalledObjectCategory;
-import com.portofino.realtrainmodunofficial.installedobject.InstalledObjectRegistry;
 import com.portofino.realtrainmodunofficial.signal.SignalNetworkSavedData;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -40,12 +39,122 @@ public class InstalledObjectBlock extends BaseEntityBlock {
     }
 
     public InstalledObjectBlock() {
-        this(BlockBehaviour.Properties.of().sound(SoundType.STONE).strength(0.4F, 2.0F).noOcclusion());
+        this(BlockBehaviour.Properties.of().sound(SoundType.STONE).strength(1.0F, 3.0F).noOcclusion()
+            // 形は種類・向き・隣で変わる。固定扱いにすると「1 マス満杯」として覚えられ、窒息や柵のすり抜けが起きる。
+            .dynamicShape()
+            .isSuffocating((state, level, pos) -> false)
+            .isViewBlocking((state, level, pos) -> false)
+            .isRedstoneConductor((state, level, pos) -> false)
+            .isValidSpawn((state, level, pos, type) -> false));
     }
 
     @Override
     protected MapCodec<? extends BaseEntityBlock> codec() {
         return CODEC;
+    }
+
+    // 本家はどれも isOpaqueCube = false。光・描画の隠れ判定は種類によらず素通し。
+    @Override
+    protected VoxelShape getOcclusionShape(BlockState state, BlockGetter level, BlockPos pos) {
+        return Shapes.empty();
+    }
+
+    @Override
+    protected boolean propagatesSkylightDown(BlockState state, BlockGetter level, BlockPos pos) {
+        return true;
+    }
+
+    @Override
+    protected int getLightBlock(BlockState state, BlockGetter level, BlockPos pos) {
+        return 0;
+    }
+
+    @Override
+    protected float getShadeBrightness(BlockState state, BlockGetter level, BlockPos pos) {
+        return 1.0F;
+    }
+
+    private static final BlockState ROCK = net.minecraft.world.level.block.Blocks.STONE.defaultBlockState();
+
+    /** 本家の各ブロックの setHardness。書いていない物は 0 (一撃)。 */
+    private static float hardness(InstalledObjectCategory category) {
+        return switch (category) {
+            case INSULATOR, SIGNAL, CROSSING, RAILROAD_SIGN, FLUORESCENT -> 1.0F;
+            case OVERHEAD_LINE_POLE, SCAFFOLD, STAIR, PIPE -> 2.0F;
+            case TICKET_GATE, POINT -> 3.0F;
+            default -> 0.0F;
+        };
+    }
+
+    /** 本家の setResistance (1.7.10 の値は今の 0.6 倍に当たる) */
+    public static float explosionResistance(InstalledObjectCategory category) {
+        return switch (category) {
+            case INSULATOR, SIGNAL, CROSSING, RAILROAD_SIGN, FLUORESCENT -> 3.0F;
+            case OVERHEAD_LINE_POLE, SCAFFOLD, STAIR, PIPE -> 6.0F;
+            case TICKET_GATE, POINT -> 12.0F;
+            default -> 0.0F;
+        };
+    }
+
+    /** 本家 Material.rock / iron: ツルハシでないと遅く、落とさない。 */
+    private static boolean needsPickaxe(InstalledObjectCategory category) {
+        return switch (category) {
+            case LIGHT, FLUORESCENT, SPEAKER, SIGNBOARD, RAILROAD_SIGN, PLANT -> false;
+            default -> true;
+        };
+    }
+
+    @Override
+    protected float getDestroyProgress(BlockState state, Player player, BlockGetter level, BlockPos pos) {
+        if (!(level.getBlockEntity(pos) instanceof InstalledObjectBlockEntity be)) {
+            return super.getDestroyProgress(state, player, level, pos);
+        }
+        float hardness = hardness(be.getCategory());
+        if (hardness == 0.0F) {
+            return 1.0F;
+        }
+        boolean rock = needsPickaxe(be.getCategory());
+        return player.getDestroySpeed(rock ? ROCK : state) / hardness
+            / (!rock || player.hasCorrectToolForDrops(ROCK) ? 30.0F : 100.0F);
+    }
+
+    @Override
+    public float getExplosionResistance(BlockState state, BlockGetter level, BlockPos pos,
+                                        net.minecraft.world.level.Explosion explosion) {
+        return level.getBlockEntity(pos) instanceof InstalledObjectBlockEntity be
+            ? explosionResistance(be.getCategory()) : this.getExplosionResistance();
+    }
+
+    /** 本家 BlockLinePole.isLadder */
+    @Override
+    public boolean isLadder(BlockState state, net.minecraft.world.level.LevelReader level, BlockPos pos,
+                            net.minecraft.world.entity.LivingEntity entity) {
+        return level.getBlockEntity(pos) instanceof InstalledObjectBlockEntity be
+            && be.getCategory() == InstalledObjectCategory.OVERHEAD_LINE_POLE;
+    }
+
+    /** 本家 dropBlockAsItemWithChance: モデルを持たない新しいアイテムを必ず 1 個落とす。 */
+    @Override
+    protected java.util.List<ItemStack> getDrops(BlockState state,
+                                                 net.minecraft.world.level.storage.loot.LootParams.Builder params) {
+        var entityParam = net.minecraft.world.level.storage.loot.parameters.LootContextParams.THIS_ENTITY;
+        var tileParam = net.minecraft.world.level.storage.loot.parameters.LootContextParams.BLOCK_ENTITY;
+        if (!(params.getOptionalParameter(tileParam) instanceof InstalledObjectBlockEntity be)) {
+            return java.util.List.of();
+        }
+        Entity breaker = params.getOptionalParameter(entityParam);
+        if (breaker instanceof Player player && needsPickaxe(be.getCategory()) && !player.hasCorrectToolForDrops(ROCK)
+                || be.isSignal() && !(breaker instanceof Player)) {
+            return java.util.List.of();
+        }
+        net.minecraft.world.item.Item item = itemOf(be);
+        return item == null ? java.util.List.of() : java.util.List.of(new ItemStack(item));
+    }
+
+    @Nullable
+    private static net.minecraft.world.item.Item itemOf(InstalledObjectBlockEntity be) {
+        return be.isFramework() ? RealTrainModUnofficialItems.FRAMEWORK_ITEM.get()
+            : RealTrainModUnofficialItems.getInstalledObjectItem(be.getCategory());
     }
 
     @Override
@@ -57,14 +166,20 @@ public class InstalledObjectBlock extends BaseEntityBlock {
     @Override
     public ItemStack getCloneItemStack(net.minecraft.world.level.LevelReader level, BlockPos pos, BlockState state) {
         if (level.getBlockEntity(pos) instanceof InstalledObjectBlockEntity be) {
-            net.minecraft.world.item.Item item =
-                RealTrainModUnofficialItems.getInstalledObjectItem(be.getCategory());
+            net.minecraft.world.item.Item item = itemOf(be);
             if (item != null) {
                 ItemStack stack = new ItemStack(item);
                 String defId = be.getDefinitionId();
-                if (defId != null && !defId.isBlank()) {
-                    // model ( same )
-                    com.portofino.realtrainmodunofficial.compat.LegacyItemStackBridge.setSelectedModelData(stack, defId, "");
+                if (defId != null && !defId.isBlank() && !be.isFramework()) {
+                    // 本家は碍子とコネクタだけモデル名しか写さない
+                    boolean modelOnly = be.isWiring();
+                    com.portofino.realtrainmodunofficial.compat.LegacyItemStackBridge.setSelectedModelData(stack, defId,
+                        modelOnly ? "" : be.getResourceState().getArg(),
+                        modelOnly || be.getResourceState().getName().equals(be.getModelName()) ? "" : be.getResourceState().getName(),
+                        be.getWireColor());
+                    if (level.isClientSide() && com.portofino.realtrainmodunofficial.ClientHooks.isLeftControlDown()) {
+                        com.portofino.realtrainmodunofficial.item.InstalledObjectItem.copyOffset(be, stack);
+                    }
                 }
                 return stack;
             }
@@ -76,8 +191,8 @@ public class InstalledObjectBlock extends BaseEntityBlock {
     @Override
     public SoundType getSoundType(BlockState state, net.minecraft.world.level.LevelReader level, BlockPos pos,
                                   @Nullable net.minecraft.world.entity.Entity entity) {
-        return level.getBlockEntity(pos) instanceof InstalledObjectBlockEntity be
-            ? jp.ngt.rtm.RTMSoundTypes.of(be.getCategory()) : SoundType.STONE;
+        return !(level.getBlockEntity(pos) instanceof InstalledObjectBlockEntity be) ? SoundType.STONE
+            : be.isFramework() ? jp.ngt.rtm.RTMSoundTypes.METAL2 : jp.ngt.rtm.RTMSoundTypes.of(be.getCategory());
     }
 
     // category blocklight source 15 return
@@ -97,8 +212,9 @@ public class InstalledObjectBlock extends BaseEntityBlock {
         if (be == null) {
             return 0;
         }
-        if (be.getCategory() == InstalledObjectCategory.LIGHT && be.isPowered()) {
-            return 15;
+        if (be.isMachine()) {
+            var definition = be.getDefinition();
+            return definition == null ? 0 : definition.getBrightness(be.isPowered());
         }
         if (be.getCategory() == InstalledObjectCategory.SIGNBOARD) {
             return be.getSignboardLightEmission();
@@ -209,9 +325,7 @@ public class InstalledObjectBlock extends BaseEntityBlock {
             case INSULATOR, CONNECTOR_INPUT, CONNECTOR_OUTPUT -> connectorShape(level, pos);
             case FLAG -> FLAG_SHAPE;
             case TICKET_GATE -> ticketGateShape(level, pos);
-            // ★original BlockScaffold/BlockScaffoldStairs block…
-            case SCAFFOLD -> scaffoldShape(level, pos);
-            case STAIR -> stairShape(level, pos);
+            // 足場・階段の選択枠は 1 マス (本家 setBlockBoundsForItemRender)。柵や段は当たり判定だけ。
             // signal catenary etc. original BlockContainer 1…
             default -> RTM_SELECTION_SHAPE;
         };
@@ -249,53 +363,52 @@ public class InstalledObjectBlock extends BaseEntityBlock {
         return TICKET_GATE_SHAPE_Z;
     }
 
-    /** BlockScaffold.addCollisionBoxToList */
+    /** 本家 BlockScaffold.addCollisionBoxesToList */
     private static VoxelShape scaffoldShape(BlockGetter level, BlockPos pos) {
-        int dir = scaffoldDir(level, pos) & 3;
-        boolean b0 = (dir == 0 || dir == 2);
-        byte f0 = jp.ngt.rtm.block.BlockScaffold.getConnectionType(level, pos.getX() + 1, pos.getY(), pos.getZ(), dir);
-        byte f1 = jp.ngt.rtm.block.BlockScaffold.getConnectionType(level, pos.getX() - 1, pos.getY(), pos.getZ(), dir);
-        byte f2 = jp.ngt.rtm.block.BlockScaffold.getConnectionType(level, pos.getX(), pos.getY(), pos.getZ() + 1, dir);
-        byte f3 = jp.ngt.rtm.block.BlockScaffold.getConnectionType(level, pos.getX(), pos.getY(), pos.getZ() - 1, dir);
+        boolean b0 = jp.ngt.rtm.block.BlockScaffold.dirAt(level, pos) == 0;
+        int x = pos.getX(), y = pos.getY(), z = pos.getZ();
+        byte f0 = jp.ngt.rtm.block.BlockScaffold.getConnectionType(level, x + 1, y, z);
+        byte f1 = jp.ngt.rtm.block.BlockScaffold.getConnectionType(level, x - 1, y, z);
+        byte f2 = jp.ngt.rtm.block.BlockScaffold.getConnectionType(level, x, y, z + 1);
+        byte f3 = jp.ngt.rtm.block.BlockScaffold.getConnectionType(level, x, y, z - 1);
+        boolean alongZ = f2 == 1 || f3 == 1 || f2 == 3 || f3 == 3;
+        boolean alongX = f0 == 2 || f1 == 2 || f0 == 3 || f1 == 3;
 
         int mask = 0;
-        if ((b0 && f0 == 0) || (!b0 && f0 == 0 && (f2 == 1 || f3 == 1 || f2 == 3 || f3 == 3))) mask |= 1;
-        if ((b0 && f1 == 0) || (!b0 && f1 == 0 && (f2 == 1 || f3 == 1 || f2 == 3 || f3 == 3))) mask |= 2;
-        if ((!b0 && f2 == 0) || (b0 && f2 == 0 && (f0 == 2 || f1 == 2 || f0 == 3 || f1 == 3))) mask |= 4;
-        if ((!b0 && f3 == 0) || (b0 && f3 == 0 && (f0 == 2 || f1 == 2 || f0 == 3 || f1 == 3))) mask |= 8;
+        if (f0 == 0 && (b0 || alongZ)) mask |= 1;
+        if (f1 == 0 && (b0 || alongZ)) mask |= 2;
+        if (f2 == 0 && (!b0 || alongX)) mask |= 4;
+        if (f3 == 0 && (!b0 || alongX)) mask |= 8;
         return SCAFFOLD_SHAPES[mask];
     }
 
-    /** BlockScaffoldStairs.addCollisionBoxToList: 事前ベイク済み配列から O(1) で取得 */
+    /** 本家 BlockScaffoldStairs.addCollisionBoxesToList */
     private static VoxelShape stairShape(BlockGetter level, BlockPos pos) {
-        int dir = scaffoldDir(level, pos) & 3;
-        int wallMask = 0;
-        if (dir == 0 || dir == 2) {
-            byte f1 = jp.ngt.rtm.block.BlockScaffold.getConnectionType(level, pos.getX() - 1, pos.getY(), pos.getZ(), dir);
-            byte f0 = jp.ngt.rtm.block.BlockScaffold.getConnectionType(level, pos.getX() + 1, pos.getY(), pos.getZ(), dir);
-            if (f1 != 3) wallMask |= 1;
-            if (f0 != 3) wallMask |= 2;
-        } else {
-            byte f3 = jp.ngt.rtm.block.BlockScaffold.getConnectionType(level, pos.getX(), pos.getY(), pos.getZ() - 1, dir);
-            byte f2 = jp.ngt.rtm.block.BlockScaffold.getConnectionType(level, pos.getX(), pos.getY(), pos.getZ() + 1, dir);
-            if (f3 != 3) wallMask |= 1;
-            if (f2 != 3) wallMask |= 2;
-        }
-        return STAIR_SHAPES[dir][wallMask];
+        int dir = jp.ngt.rtm.block.BlockScaffold.dirAt(level, pos);
+        boolean alongZ = dir == 0 || dir == 2;
+        BlockPos negative = alongZ ? pos.west() : pos.north();
+        BlockPos positive = alongZ ? pos.east() : pos.south();
+        int walls = 0;
+        if (stairConnection(level, negative, dir) != 3) walls |= 1;
+        if (stairConnection(level, positive, dir) != 3) walls |= 2;
+        return STAIR_SHAPES[dir][walls];
     }
 
-    private static int scaffoldDir(BlockGetter level, BlockPos pos) {
-        return jp.ngt.rtm.block.BlockScaffold.dirAt(level, pos);
+    private static byte stairConnection(BlockGetter level, BlockPos pos, int dir) {
+        return jp.ngt.rtm.block.BlockScaffoldStairs.getConnectionType(level, pos.getX(), pos.getY(), pos.getZ(), dir);
     }
 
-    /** BlockScaffold.modifyAcceleration: (con */
+    /**
+     * 本家 BlockScaffoldStairs.onEntityWalking。1.7.10 では毎 tick ではなく、足音の鳴る 1 歩ごとに呼ばれる。
+     * 1.21 の stepOn は接地中毎 tick 呼ばれるので、この tick の移動で歩数が進む時だけ動かす。
+     */
     @Override
-    protected void entityInside(BlockState state, Level level, BlockPos pos, Entity entity) {
-        if (!(level.getBlockEntity(pos) instanceof InstalledObjectBlockEntity be)) {
-            return;
-        }
-        InstalledObjectCategory category = be.getCategory();
-        if (category != InstalledObjectCategory.SCAFFOLD && category != InstalledObjectCategory.STAIR) {
+    public void stepOn(Level level, BlockPos pos, BlockState state, Entity entity) {
+        super.stepOn(level, pos, state, entity);
+        if (!(level.getBlockEntity(pos) instanceof InstalledObjectBlockEntity be)
+                || be.getCategory() != InstalledObjectCategory.STAIR
+                || entity.isPassenger() || entity instanceof Player && entity.isShiftKeyDown()
+                || !entity.isPushedByFluid()) {
             return;
         }
         var definition = be.getDefinition();
@@ -303,33 +416,16 @@ public class InstalledObjectBlock extends BaseEntityBlock {
         if (speed == 0.0F) {
             return;
         }
-        // Legacy behavior.
-        double horizontal = speed;
-        double vertical = 0.0D;
-        if (category == InstalledObjectCategory.STAIR) {
-            double d0 = Math.sin(Math.toRadians(45.0D));
-            horizontal = speed * d0;
-            vertical = speed * d0;
+        double dx = entity.getX() - entity.xo;
+        double dz = entity.getZ() - entity.zo;
+        double walked = Math.sqrt(dx * dx + dz * dz) * 0.6D;
+        if ((int) (entity.moveDist + walked) <= (int) entity.moveDist) {
+            return;
         }
-        int dir = scaffoldDir(level, pos);
-        float rad = (float) Math.toRadians(180.0F - (dir * 90.0F));
-        double mx = net.minecraft.util.Mth.sin(rad) * horizontal;
-        double mz = net.minecraft.util.Mth.cos(rad) * horizontal;
-        entity.setDeltaMovement(entity.getDeltaMovement().add(mx, vertical, mz));
-    }
-
-    /** block for: category collision log */
-    private static final java.util.Set<String> COLLISION_PROBED =
-        java.util.concurrent.ConcurrentHashMap.newKeySet();
-
-    private static VoxelShape probe(InstalledObjectCategory category, VoxelShape shape) {
-        return shape;
-    }
-
-    private static boolean isFullBlockShape(VoxelShape shape) {
-        net.minecraft.world.phys.AABB b = shape.bounds();
-        return b.minX <= 0.0D && b.minY <= 0.0D && b.minZ <= 0.0D
-            && b.maxX >= 1.0D && b.maxY >= 1.0D && b.maxZ >= 1.0D;
+        // TileEntityScaffold.getMotionVec: (0, 0, speed) を 180 - dir * 90 度回す
+        float rad = (float) Math.toRadians(180.0F - be.getDir() * 90.0F);
+        entity.setDeltaMovement(entity.getDeltaMovement().add(
+            net.minecraft.util.Mth.sin(rad) * speed, 0.0D, net.minecraft.util.Mth.cos(rad) * speed));
     }
 
     @Override
@@ -345,19 +441,13 @@ public class InstalledObjectBlock extends BaseEntityBlock {
             if (category == InstalledObjectCategory.FLUORESCENT) {
                 return EMPTY_SHAPE;   // 本家 BlockFluorescent: 当たり判定なし (壊せはする)
             }
-            // ★ / collision original addCollisionBoxToList ( 1/16…
             if (category == InstalledObjectCategory.SCAFFOLD) {
-                return probe(category, scaffoldShape(level, pos));
+                return scaffoldShape(level, pos);
             }
             if (category == InstalledObjectCategory.STAIR) {
-                return probe(category, stairShape(level, pos));
+                return stairShape(level, pos);
             }
-            VoxelShape outline = outlineShape(category, level, pos);
-            // block for: blockcollision category
-            if (isFullBlockShape(outline)) {
-                probe(category, outline);
-            }
-            return outline;
+            return outlineShape(category, level, pos);
         }
         return RTM_SELECTION_SHAPE;
     }
@@ -376,134 +466,138 @@ public class InstalledObjectBlock extends BaseEntityBlock {
     @Override
     protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos,
                                               Player player, InteractionHand hand, BlockHitResult hit) {
-        if (stack.is(RealTrainModUnofficialItems.IC_CARD_ITEM.get())
-            && level.getBlockEntity(pos) instanceof InstalledObjectBlockEntity be
-            && be.getCategory() == InstalledObjectCategory.TICKET_GATE) {
-            // 閉じているときだけ開き、操作した本人に sound_OnActivate が鳴る
-            if (!be.isTicketGateOpen()) {
-                be.onActivate();
-            }
-            if (!level.isClientSide) {
-                be.activateTicketGate();
-            }
-            return ItemInteractionResult.sidedSuccess(level.isClientSide);
-        }
-        // pass (original BlockTurnstile.onEntityCollidedWithB…
-        if (stack.getItem() instanceof com.portofino.realtrainmodunofficial.item.TicketItem ticket
-            && level.getBlockEntity(pos) instanceof InstalledObjectBlockEntity be
-            && be.getCategory() == InstalledObjectCategory.TICKET_GATE) {
-            // 閉じているときだけ開き、操作した本人に sound_OnActivate が鳴る
-            if (!be.isTicketGateOpen()) {
-                be.onActivate();
-            }
-            if (!level.isClientSide) {
-                ItemStack remainder = ticket.consume(stack);
-                // Legacy behavior.
-                player.setItemInHand(hand, remainder);
-                be.activateTicketGate();
-            }
-            return ItemInteractionResult.sidedSuccess(level.isClientSide);
-        }
-        // Legacy behavior.
-        if (stack.getItem() instanceof com.portofino.realtrainmodunofficial.item.CrowbarItem
-            && level.getBlockEntity(pos) instanceof InstalledObjectBlockEntity point
-            && point.getCategory() == InstalledObjectCategory.POINT) {
-            if (!level.isClientSide) {
-                point.setPointMove(-point.getPointMove());
-            }
-            point.onActivate();
-            return ItemInteractionResult.sidedSuccess(level.isClientSide);
-        }
-        // Legacy behavior.
-        boolean crowbar = stack.getItem() instanceof com.portofino.realtrainmodunofficial.item.CrowbarItem;
-        boolean wrenchSneak = player.isShiftKeyDown()
-            && stack.getItem() instanceof com.portofino.realtrainmodunofficial.item.RtmWrenchItem;
-        if ((crowbar || wrenchSneak) && level.getBlockEntity(pos) instanceof InstalledObjectBlockEntity be) {
-            if (level.isClientSide) {
-                com.portofino.realtrainmodunofficial.ClientHooks.openChangeOffsetScreen(be);
-            }
-            return ItemInteractionResult.sidedSuccess(level.isClientSide);
-        }
-        // Legacy behavior.
-        if (!player.isShiftKeyDown()
-            && level.getBlockEntity(pos) instanceof InstalledObjectBlockEntity be
-            && be.getDefinition() != null && be.getDefinition().getCustomForm() != null) {
-            if (level.isClientSide) {
-                com.portofino.realtrainmodunofficial.ClientHooks.openMachineConfigScreen(pos);
-            }
-            return ItemInteractionResult.sidedSuccess(level.isClientSide);
-        }
-        return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
+        // 本家は持っている物を見て決める。使われなければ、手の物の処理へ進む。
+        return hand == InteractionHand.MAIN_HAND && this.activate(level, pos, player)
+            ? ItemInteractionResult.sidedSuccess(level.isClientSide)
+            : ItemInteractionResult.SKIP_DEFAULT_BLOCK_INTERACTION;
     }
 
     @Override
     protected net.minecraft.world.InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos,
-            net.minecraft.world.entity.player.Player player, net.minecraft.world.phys.BlockHitResult hit) {
-        // Legacy behavior.
-        if (level.getBlockEntity(pos) instanceof InstalledObjectBlockEntity be && be.isSpeaker()
-            && !player.isShiftKeyDown()) {
-            if (level.isClientSide) {
-                com.portofino.realtrainmodunofficial.ClientHooks.openSpeakerScreen(pos);
-            }
-            return net.minecraft.world.InteractionResult.sidedSuccess(level.isClientSide);
+                                                                   Player player, BlockHitResult hit) {
+        return this.activate(level, pos, player) ? net.minecraft.world.InteractionResult.sidedSuccess(level.isClientSide)
+            : net.minecraft.world.InteractionResult.PASS;
+    }
+
+    /** 本家の各ブロックの onBlockActivated */
+    private boolean activate(Level level, BlockPos pos, Player player) {
+        if (!(level.getBlockEntity(pos) instanceof InstalledObjectBlockEntity be)) {
+            return false;
         }
-        // Legacy behavior.
-        if (level.getBlockEntity(pos) instanceof InstalledObjectBlockEntity be
-            && be.getCategory() == InstalledObjectCategory.SIGNBOARD) {
-            if (level.isClientSide) {
-                com.portofino.realtrainmodunofficial.ClientHooks.openSignboardScreen(pos);
+        ItemStack stack = player.getMainHandItem();
+        boolean crowbar = stack.getItem() instanceof com.portofino.realtrainmodunofficial.item.CrowbarItem;
+        boolean sneaking = player.isShiftKeyDown();
+        boolean client = level.isClientSide;
+        switch (be.getCategory()) {
+            case INSULATOR, CONNECTOR_INPUT, CONNECTOR_OUTPUT -> {
+                if (!openCommonScreen(be, pos, crowbar, sneaking, true) && !client) {
+                    be.onRightClick(player);
+                }
+                return true;
             }
-            return net.minecraft.world.InteractionResult.sidedSuccess(level.isClientSide);
-        }
-        // train : right → output coordinates ( / ) set GUI
-        if (level.getBlockEntity(pos) instanceof InstalledObjectBlockEntity be
-            && be.getCategory() == InstalledObjectCategory.TRAIN_DETECTOR) {
-            if (level.isClientSide) {
-                com.portofino.realtrainmodunofficial.ClientHooks.openDetectorConfigScreen(pos);
+            case OVERHEAD_LINE_POLE, SCAFFOLD, STAIR, PIPE, PLANT, FLUORESCENT -> {
+                return openCommonScreen(be, pos, crowbar, sneaking, true);
             }
-            return net.minecraft.world.InteractionResult.sidedSuccess(level.isClientSide);
+            case SIGNBOARD, RAILROAD_SIGN, FLAG -> {
+                if (client) {
+                    if (crowbar && be.getCategory() != InstalledObjectCategory.FLAG) {
+                        com.portofino.realtrainmodunofficial.ClientHooks.openChangeOffsetScreen(be);
+                    } else if (be.getCategory() == InstalledObjectCategory.SIGNBOARD) {
+                        com.portofino.realtrainmodunofficial.ClientHooks.openSignboardScreen(pos);
+                    } else {
+                        com.portofino.realtrainmodunofficial.ClientHooks.openRailroadSignScreen(pos);
+                    }
+                }
+                return true;
+            }
+            case SPEAKER -> {
+                if (client) {
+                    if (sneaking) {
+                        com.portofino.realtrainmodunofficial.ClientHooks.openPlacedModelSelectScreen(pos);
+                    } else {
+                        com.portofino.realtrainmodunofficial.ClientHooks.openSpeakerScreen(pos);
+                    }
+                }
+                return true;
+            }
+            case TICKET_VENDOR -> {
+                if (!openCommonScreen(be, pos, crowbar, sneaking, true) && !client) {
+                    player.openMenu(new net.minecraft.world.SimpleMenuProvider(
+                        (id, inv, p) -> new com.portofino.realtrainmodunofficial.menu.TicketVendorMenu(id, inv,
+                            net.minecraft.world.inventory.ContainerLevelAccess.create(level, pos)),
+                        net.minecraft.network.chat.Component.empty()));
+                }
+                return true;
+            }
+            case SIGNAL, CROSSING, LIGHT, POINT, TICKET_GATE, MECHANISM -> {
+                // 本家 clickMachine: 画面を開くのはクライアントだけで、サーバーは画面に関係なく続きを行う
+                if (client && (openCommonScreen(be, pos, crowbar, sneaking, false) || openDataForm(be, pos))) {
+                    return true;
+                }
+                if (be.getCategory() == InstalledObjectCategory.POINT) {
+                    this.clickPoint(level, pos, be, crowbar);
+                } else if (be.getCategory() == InstalledObjectCategory.TICKET_GATE) {
+                    passTicketGate(level, pos, be, player, stack);
+                }
+                return true;
+            }
+            default -> {
+                return false;
+            }
         }
-        // Legacy behavior.
-        if (level.getBlockEntity(pos) instanceof InstalledObjectBlockEntity be
-            && be.getCategory() == InstalledObjectCategory.POINT) {
-            if (!level.isClientSide) {
-                be.setPointActivated(!be.isPointActivated());
-                // Legacy behavior.
+    }
+
+    /** バール → 位置調整、スニーク → モデル選択。機械は本家の判定順が逆 (スニークが先)。 */
+    private static boolean openCommonScreen(InstalledObjectBlockEntity be, BlockPos pos, boolean crowbar,
+                                            boolean sneaking, boolean crowbarFirst) {
+        if (!crowbar && !sneaking) {
+            return false;
+        }
+        if (be.getLevel().isClientSide) {
+            if (crowbar && (crowbarFirst || !sneaking)) {
+                com.portofino.realtrainmodunofficial.ClientHooks.openChangeOffsetScreen(be);
+            } else {
+                com.portofino.realtrainmodunofficial.ClientHooks.openPlacedModelSelectScreen(pos);
+            }
+        }
+        return true;
+    }
+
+    private static boolean openDataForm(InstalledObjectBlockEntity be, BlockPos pos) {
+        if (be.getDefinition() == null || be.getDefinition().getCustomForm() == null) {
+            return false;
+        }
+        com.portofino.realtrainmodunofficial.ClientHooks.openMachineConfigScreen(pos);
+        return true;
+    }
+
+    private void clickPoint(Level level, BlockPos pos, InstalledObjectBlockEntity point, boolean crowbar) {
+        if (!level.isClientSide) {
+            if (crowbar) {
+                point.setPointMove(-point.getPointMove());
+            } else {
+                point.setPointActivated(!point.isPointActivated());
                 level.updateNeighborsAt(pos, this);
                 level.updateNeighborsAt(pos.below(), this);
             }
-            be.onActivate();
-            return net.minecraft.world.InteractionResult.sidedSuccess(level.isClientSide);
         }
-        // Legacy behavior.
-        if (level.getBlockEntity(pos) instanceof InstalledObjectBlockEntity be
-            && be.getCategory() == InstalledObjectCategory.TICKET_VENDOR) {
+        point.onActivate();
+    }
+
+    private static void passTicketGate(Level level, BlockPos pos, InstalledObjectBlockEntity gate, Player player,
+                                       ItemStack stack) {
+        if (stack.is(RealTrainModUnofficialItems.IC_CARD_ITEM.get())) {
+            gate.openGate();
+        } else if (stack.getItem() instanceof com.portofino.realtrainmodunofficial.item.TicketItem ticket) {
+            gate.openGate();
             if (!level.isClientSide) {
-                player.openMenu(new net.minecraft.world.SimpleMenuProvider(
-                    (id, inv, p) -> new com.portofino.realtrainmodunofficial.menu.TicketVendorMenu(id, inv,
-                        net.minecraft.world.inventory.ContainerLevelAccess.create(level, pos)),
-                    net.minecraft.network.chat.Component.empty()));
+                ItemStack remainder = ticket.consume(stack);
+                stack.shrink(1);
+                if (!remainder.isEmpty()) {
+                    popResource(level, pos.above(), remainder);
+                }
             }
-            return net.minecraft.world.InteractionResult.sidedSuccess(level.isClientSide);
         }
-        // Legacy behavior.
-        if (level.getBlockEntity(pos) instanceof InstalledObjectBlockEntity be
-            && be.getCategory() == InstalledObjectCategory.RAILROAD_SIGN) {
-            if (level.isClientSide) {
-                com.portofino.realtrainmodunofficial.ClientHooks.openRailroadSignScreen(pos);
-            }
-            return net.minecraft.world.InteractionResult.sidedSuccess(level.isClientSide);
-        }
-        // Legacy behavior.
-        if (!player.isShiftKeyDown()
-            && level.getBlockEntity(pos) instanceof InstalledObjectBlockEntity cfgBe
-            && cfgBe.getDefinition() != null && cfgBe.getDefinition().getCustomForm() != null) {
-            if (level.isClientSide) {
-                com.portofino.realtrainmodunofficial.ClientHooks.openMachineConfigScreen(pos);
-            }
-            return net.minecraft.world.InteractionResult.sidedSuccess(level.isClientSide);
-        }
-        return super.useWithoutItem(state, level, pos, player, hit);
     }
 
     @Override
@@ -567,7 +661,7 @@ public class InstalledObjectBlock extends BaseEntityBlock {
         if(saved!=null) saved=saved.copy();
         if(!level.isClientSide) {
             removeSignalLink(level,pos);
-            if(original.isAir()) removeAttachedWires(level,pos);
+            if(original.isAir()) signal.onWiringBroken();
         }
         var restoring=SIGNAL_RESTORATIONS.get();
         var key=new SignalRestoration(level,pos.immutable()); restoring.add(key);
@@ -616,7 +710,9 @@ public class InstalledObjectBlock extends BaseEntityBlock {
         if (!level.isClientSide && state.getBlock() != newState.getBlock()
                 && !SIGNAL_RESTORATIONS.get().contains(new SignalRestoration(level,pos))) {
             removeSignalLink(level, pos);
-            removeAttachedWires(level, pos);
+            if (level.getBlockEntity(pos) instanceof InstalledObjectBlockEntity be) {
+                be.onWiringBroken();
+            }
         }
         super.onRemove(state, level, pos, newState, isMoving);
     }
@@ -631,55 +727,9 @@ public class InstalledObjectBlock extends BaseEntityBlock {
         SignalNetworkSavedData.get(serverLevel).removeSignal(serverLevel, pos, blockEntity.getSignalChannel());
     }
 
-    private static void removeAttachedWires(Level level, BlockPos pos) {
-        int radius = 64;
-        for (int dx = -radius; dx <= radius; dx++) {
-            for (int dy = -radius; dy <= radius; dy++) {
-                for (int dz = -radius; dz <= radius; dz++) {
-                    BlockPos checkPos = pos.offset(dx, dy, dz);
-                    if (!(level.getBlockEntity(checkPos) instanceof InstalledObjectBlockEntity blockEntity)) {
-                        continue;
-                    }
-                    BlockPos start = blockEntity.getWireStart();
-                    BlockPos end = blockEntity.getWireEnd();
-                    if (pos.equals(start) || pos.equals(end)) {
-                        level.removeBlock(checkPos, false);
-                    }
-                }
-            }
-        }
-    }
-
     private static void updatePoweredState(Level level, BlockPos pos) {
-        if (!(level.getBlockEntity(pos) instanceof InstalledObjectBlockEntity blockEntity)) {
-            return;
+        if (level.getBlockEntity(pos) instanceof InstalledObjectBlockEntity be) {
+            be.updatePower();
         }
-        InstalledObjectCategory cat = blockEntity.getCategory();
-        if (cat == InstalledObjectCategory.SPEAKER) {
-            return;
-        }
-        // : signal / blocklight source update
-        if (cat == InstalledObjectCategory.LIGHT) {
-            boolean powered = level.hasNeighborSignal(pos);
-            if (blockEntity.isPowered() != powered) {
-                blockEntity.setPowered(powered);
-                level.getLightEngine().checkBlock(pos);
-                level.sendBlockUpdated(pos, level.getBlockState(pos), level.getBlockState(pos), 3);
-            }
-            return;
-        }
-        if (cat != InstalledObjectCategory.CROSSING && !hasDefinitionRunningSound(blockEntity)) {
-            return;
-        }
-        // hasNeighborSignal etc. getBestNei…
-        boolean powered = level.getBestNeighborSignal(pos) > 0;
-        blockEntity.setPowered(powered);
-        level.sendBlockUpdated(pos, level.getBlockState(pos), level.getBlockState(pos), 3);
-    }
-
-    private static boolean hasDefinitionRunningSound(InstalledObjectBlockEntity blockEntity) {
-        var definition = InstalledObjectRegistry.getById(blockEntity.getDefinitionId());
-        String sound = definition == null ? "" : definition.getRunningSound();
-        return sound != null && !sound.isBlank();
     }
 }

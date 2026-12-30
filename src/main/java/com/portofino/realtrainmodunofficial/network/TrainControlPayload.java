@@ -40,6 +40,18 @@ public record TrainControlPayload(int trainEntityId, String action, int value) i
             if (!(context.player() instanceof ServerPlayer player)) {
                 return;
             }
+            // 本家 PacketSetTrainState / PacketNotice: 乗っていない車両にも届く
+            if (payload.action().startsWith("sync_")) {
+                if (player.level().getEntity(payload.trainEntityId()) instanceof jp.ngt.rtm.entity.train.EntityTrainBase train
+                        && player.distanceToSqr(train) <= 64.0D * 64.0D) {
+                    if ("sync_state".equals(payload.action())) {
+                        train.setTrainStateData(payload.value() >> 8, (byte) payload.value());
+                    } else if ("sync_notch".equals(payload.action())) {
+                        train.addNotch(player, payload.value());
+                    }
+                }
+                return;
+            }
             // Phase 2: original train (jp.ngt) — vehicle TrainState …
             if (player.getVehicle() instanceof jp.ngt.rtm.entity.train.EntityTrainBase rtmTrain) {
                 handleRtmTrain(rtmTrain, player, payload.action(), payload.value());
@@ -69,6 +81,11 @@ public record TrainControlPayload(int trainEntityId, String action, int value) i
         }
     }
 
+    /** 編成へ渡す扉の値は進行方向が基準。後ろ向きの車両で操作したときは左右を入れ替える。 */
+    private static byte toFormationDoor(jp.ngt.rtm.entity.train.EntityTrainBase train, int state) {
+        return (byte) (train.getTrainDirection() == 0 ? state : (state & 1) << 1 | state >> 1 & 1);
+    }
+
     /** jp.ngt.rtm.entity.train.EntityTrainBase for processing (P… */
     private static void handleRtmTrain(jp.ngt.rtm.entity.train.EntityTrainBase train,
                                        ServerPlayer player, String action, int value) {
@@ -92,20 +109,13 @@ public record TrainControlPayload(int trainEntityId, String action, int value) i
             }
             // ↑↓ key ★ position ( )
             case "reverser_up", "reverser_down" -> {
-                if (train.getNotch() == train.getEmergencyBrakeNotch()) {
-                    var dirType = jp.ngt.rtm.entity.train.util.TrainState.TrainStateType.State_Direction;
-                    boolean flip = (train.getCabDirection() & 1) != (train.getTrainDirection() & 1);
-                    byte front = flip
-                            ? jp.ngt.rtm.entity.train.util.TrainState.Direction_Back.data
-                            : jp.ngt.rtm.entity.train.util.TrainState.Direction_Front.data;
-                    byte back = flip
-                            ? jp.ngt.rtm.entity.train.util.TrainState.Direction_Front.data
-                            : jp.ngt.rtm.entity.train.util.TrainState.Direction_Back.data;
-                    byte target = action.equals("reverser_up") ? front : back;
-                    if (train.getTrainStateData(dirType.id) != target) {
-                        train.setTrainStateData(dirType.id, target);
-                        train.playReversalSound(player);
-                    }
+                var dirType = jp.ngt.rtm.entity.train.util.TrainState.TrainStateType.State_Direction;
+                int next = train.getTrainStateData(dirType.id) + (action.equals("reverser_up") ? -1 : 1);
+                if (next >= dirType.min && next <= dirType.max) {
+                    train.setTrainStateData(dirType.id, (byte) next);
+                    train.playReversalSound(player);
+                    player.sendSystemMessage(net.minecraft.network.chat.Component.literal("direction: "
+                        + jp.ngt.rtm.entity.train.util.TrainState.getState(dirType.id, (byte) next).stateName));
                 }
             }
             case "toggle_door" -> {
@@ -119,7 +129,7 @@ public record TrainControlPayload(int trainEntityId, String action, int value) i
             case "toggle_door_left" -> {
                 byte data = train.getTrainStateData(doorType.id);
                 boolean dir = (train.getCabDirection() & 1) == 0;
-                byte next = (byte) (data ^ (dir ? 1 : 2));
+                byte next = toFormationDoor(train, data ^ (dir ? 1 : 2));
                 train.setTrainStateData(doorType.id, next);
                 jp.ngt.rtm.entity.npc.macro.MacroRecorder.recDoor(player,
                         jp.ngt.rtm.entity.train.util.TrainState.getState(doorType.id, next));
@@ -127,7 +137,7 @@ public record TrainControlPayload(int trainEntityId, String action, int value) i
             case "toggle_door_right" -> {
                 byte data = train.getTrainStateData(doorType.id);
                 boolean dir = (train.getCabDirection() & 1) == 0;
-                byte next = (byte) (data ^ (dir ? 2 : 1));
+                byte next = toFormationDoor(train, data ^ (dir ? 2 : 1));
                 train.setTrainStateData(doorType.id, next);
                 jp.ngt.rtm.entity.npc.macro.MacroRecorder.recDoor(player,
                         jp.ngt.rtm.entity.train.util.TrainState.getState(doorType.id, next));
@@ -227,7 +237,7 @@ public record TrainControlPayload(int trainEntityId, String action, int value) i
                 int next = (index < options.size() && !options.get(index).isEmpty())
                         ? (currentValue + 1) % options.get(index).size()
                         : (currentValue == 0 ? 1 : 0);
-                train.getResourceState().getDataMap().setInt("Button" + index, next, 1);
+                train.getResourceState().getDataMap().setInt("Button" + index, next, 3);
             }
             // 操作パネルの状態ボタン: 上位 = 種類、下位 8bit = 値
             case "set_state" -> {
@@ -240,14 +250,14 @@ public record TrainControlPayload(int trainEntityId, String action, int value) i
             case "set_custom_button_formation" -> {
                 if (train.getFormation() != null) {
                     train.getFormation().getTrainStream().filter(java.util.Objects::nonNull).forEach(car ->
-                        car.getResourceState().getDataMap().setInt("Button" + ((value >>> 8) & 0xFF), value & 0xFF, 1));
+                        car.getResourceState().getDataMap().setInt("Button" + ((value >>> 8) & 0xFF), value & 0xFF, 3));
                 }
             }
             // : up 8bit=index, down 8bit=value (0-100)
             case "set_custom_button" -> {
                 int index = (value >>> 8) & 0xFF;
                 int sliderValue = value & 0xFF;
-                train.getResourceState().getDataMap().setInt("Button" + index, sliderValue, 1);
+                train.getResourceState().getDataMap().setInt("Button" + index, sliderValue, 3);
             }
             default -> {
             }

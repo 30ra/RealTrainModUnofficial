@@ -77,6 +77,10 @@ public final class ClientHooks {
         invokeClient("openCarSelectScreen", new Class<?>[]{Player.class, ItemStack.class}, player, stack);
     }
 
+    public static void openPlacedModelSelectScreen(net.minecraft.core.BlockPos pos) {
+        invokeClient("openPlacedModelSelectScreen", new Class<?>[]{net.minecraft.core.BlockPos.class}, pos);
+    }
+
     public static void openInstalledObjectSelectScreen(Player player, ItemStack stack, InstalledObjectCategory category) {
         invokeClient("openInstalledObjectSelectScreen", new Class<?>[]{Player.class, ItemStack.class, InstalledObjectCategory.class}, player, stack, category);
     }
@@ -84,6 +88,11 @@ public final class ClientHooks {
     /** Open train model selection. */
     public static void openEntityModelSelectScreen(Object vehicle) {
         invokeClient("openEntityModelSelectScreen", new Class<?>[]{Object.class}, vehicle);
+    }
+
+    public static boolean isLeftControlDown() {
+        return FMLEnvironment.dist == Dist.CLIENT
+            && com.portofino.realtrainmodunofficial.client.ClientHooksClient.isLeftControlDown();
     }
 
     /** Open offset adjustment GUI. */

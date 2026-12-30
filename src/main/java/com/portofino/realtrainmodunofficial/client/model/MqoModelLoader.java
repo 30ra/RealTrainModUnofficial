@@ -63,6 +63,8 @@ import org.w3c.dom.Node;
 public final class MqoModelLoader {
     private static final org.slf4j.Logger LOGGER = org.slf4j.LoggerFactory.getLogger(MqoModelLoader.class);
     /** mesh mode VBO vertex VertexConsumer */
+    /** 頂点のまま渡した車体があるか。灯火を先に描くと車体に上書きされるので、その時だけ吐き出してから描く。 */
+    public static boolean verticesQueued;
     public static boolean captureMode;
 
     private static final float RTM_DEFAULT_SMOOTHING_ANGLE = 60.0F;
@@ -457,12 +459,19 @@ public final class MqoModelLoader {
         if (packName == null || packName.isBlank() || texturePath == null || texturePath.isBlank()) {
             return fallbackTexture();
         }
-        Path packPath = RailPackLoader.resolvePackPath(packName);
+        // 看板や方向幕が毎フレーム呼ぶので、フォルダーの探索は 1 回だけにする。
+        Path packPath = PACK_PATHS.get(packName);
         if (packPath == null) {
-            return fallbackTexture();
+            packPath = RailPackLoader.resolvePackPath(packName);
+            if (packPath == null) {
+                return fallbackTexture();
+            }
+            PACK_PATHS.put(packName, packPath);
         }
         return resolvePackTexture(packPath, texturePath);
     }
+
+    private static final Map<String, Path> PACK_PATHS = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** path (#loadInternal) from */
     private static ResourceLocation resolvePackTexture(Path packPath, String texturePath) {
@@ -3702,7 +3711,16 @@ public final class MqoModelLoader {
         private static boolean gpuMeshUsable(int overlay) {
             return !captureMode
                 && overlay == net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY
-                && !com.portofino.realtrainmodunofficial.client.ShaderCompat.active();
+                && com.portofino.realtrainmodunofficial.client.render.StaticMesh.usable();
+        }
+
+        private static boolean glassQueued;
+
+        /** 影 mod の本番用の描画では、半透明の順番を影 mod に任せる。 */
+        private static boolean gpuBlendUsable() {
+            return !com.portofino.realtrainmodunofficial.client.ShaderCompat.active()
+                || com.portofino.realtrainmodunofficial.client.render.VehicleScriptRenderers.drawingGlass()
+                || com.portofino.realtrainmodunofficial.client.ShaderCompat.shadowPass();
         }
 
         private static boolean drawnInPass(Batch batch, boolean translucent) {
@@ -3784,7 +3802,8 @@ public final class MqoModelLoader {
             int light = isLightON ? net.minecraft.client.renderer.LightTexture.FULL_BRIGHT : packedLight;
             float alpha = legacyPass > 2 ? 0.8F : 1.0F;
             boolean cullFaces = shouldCullModelFaces(null);
-            boolean gpu = gpuMeshUsable(overlay);
+            // 影 mod に渡した窓が先に描かれるはずの車両だけは、灯火も同じ列に並べる。
+            boolean gpu = gpuMeshUsable(overlay) && (!isLightON || !glassQueued || gpuBlendUsable());
             float[] tint = new float[4];
             for (Run run : this.emissiveRunsFor(normalizedGroupNames, legacyPass, groupTransform)) {
                 if (run.transformed) {
@@ -3802,6 +3821,7 @@ public final class MqoModelLoader {
                             continue;
                         }
                     }
+                    com.portofino.realtrainmodunofficial.client.render.StaticMesh.closeRun();
                     for (Batch batch : run.parts) {
                         boolean quads = !LegacyIrisGeometry.useTriangles(
                             com.portofino.realtrainmodunofficial.client.ShaderCompat.active(), batch.hasVaryingNormals());
@@ -3955,9 +3975,10 @@ public final class MqoModelLoader {
                                            boolean translucent, GroupPredicate groupFilter, GroupTransform groupTransform,
                                            Object entity) {
             boolean useCull = shouldCullModelFaces(entity);
-            boolean interior = com.portofino.realtrainmodunofficial.client.render.InteriorLighting.isActive();
-            if (gpuMeshUsable(overlay)
-                    && (!interior || com.portofino.realtrainmodunofficial.client.render.InteriorLighting.fitsShader())) {
+            // 影に室内灯の色は出ない。
+            boolean interior = com.portofino.realtrainmodunofficial.client.render.InteriorLighting.isActive()
+                && !com.portofino.realtrainmodunofficial.client.ShaderCompat.shadowPass();
+            if (gpuMeshUsable(overlay) && (!translucent || gpuBlendUsable())) {
                 float[] tint = new float[4];
                 for (Run run : this.bodyRunsFor(selectedBatches, translucent, groupFilter, groupTransform)) {
                     if (run.transformed) {
@@ -3966,6 +3987,7 @@ public final class MqoModelLoader {
                     }
                     try {
                         if (!drawRun(run, poseStack, buffer, packedLight, translucent, useCull, entity, interior, tint)) {
+                            com.portofino.realtrainmodunofficial.client.render.StaticMesh.closeRun();
                             for (Batch batch : run.parts) {
                                 emitBody(batch, poseStack, buffer, packedLight, overlay, translucent, useCull, entity);
                             }
@@ -3978,6 +4000,7 @@ public final class MqoModelLoader {
                 }
                 return;
             }
+            com.portofino.realtrainmodunofficial.client.render.StaticMesh.closeRun();
             for (Batch batch : orderForTransform(selectedBatches, groupTransform)) {
                 if (batch.vertexCount <= 0 || !drawnInPass(batch, translucent)
                         || (groupFilter != null && !groupFilter.shouldRender(batch.groupName))) {
@@ -4003,16 +4026,22 @@ public final class MqoModelLoader {
             Batch head = run.head;
             com.portofino.realtrainmodunofficial.client.render.LegacyColorBuffer.modulate(buffer,
                 head.baseColorR, head.baseColorG, head.baseColorB, head.baseAlpha, tint);
-            if (interior && (tint[0] != 1.0F || tint[1] != 1.0F || tint[2] != 1.0F)) {
-                // 灯具の色は頂点色として 1.0 で飽和する。着色材質では掛ける順が変わるため CPU 側で計算する。
-                return false;
+            com.portofino.realtrainmodunofficial.client.render.StaticMesh mesh = run.mesh;
+            if (interior && (com.portofino.realtrainmodunofficial.client.ShaderCompat.active()
+                    || !com.portofino.realtrainmodunofficial.client.render.InteriorLighting.fitsShader()
+                    || tint[0] != 1.0F || tint[1] != 1.0F || tint[2] != 1.0F)) {
+                // 灯具の色は頂点色として 1.0 で飽和するので、材質の色まで掛けて焼き、外側の色だけを後から掛ける。
+                mesh = run.mesh.litByInterior(head.baseColorR, head.baseColorG, head.baseColorB);
+                com.portofino.realtrainmodunofficial.client.render.LegacyColorBuffer.modulate(buffer,
+                    1.0F, 1.0F, 1.0F, head.baseAlpha, tint);
+                interior = false;
             }
-            RenderType type = vehicleOwner(entity)
+            RenderType type = vehicleOwner(entity) || com.portofino.realtrainmodunofficial.client.ShaderCompat.active()
                 ? bodyRenderType(head, buffer, translucent, cull, true, entity)
                 : com.portofino.realtrainmodunofficial.client.render.LegacyRenderTypes.mesh(head.texture, translucent, cull);
             com.portofino.realtrainmodunofficial.client.render.InteriorLighting.useShader(interior);
             try {
-                return run.mesh.draw(run, type, poseStack, packedLight, tint[0], tint[1], tint[2], tint[3]);
+                return mesh.draw(run, type, poseStack, packedLight, tint[0], tint[1], tint[2], tint[3]);
             } finally {
                 com.portofino.realtrainmodunofficial.client.render.InteriorLighting.useShader(false);
             }
@@ -4068,6 +4097,7 @@ public final class MqoModelLoader {
                 .wrap(buffer.getBuffer(type));
             Matrix4f mat = poseStack.last().pose();
             Matrix3f norm = poseStack.last().normal();
+            verticesQueued = true;
             float[] data = batch.data;
             float[] normal = new float[3];
             int[] indices = triangles ? batch.triangleIndices() : null;
@@ -4121,7 +4151,8 @@ public final class MqoModelLoader {
             if (hasTranslucentBatches()) {
                 renderInternal(poseStack, buffer, packedLight, overlay, true, groupFilter, groupTransform, entity);
             }
-            if (hasEmissiveBatches()) {
+            if (hasEmissiveBatches() && !com.portofino.realtrainmodunofficial.client.ShaderCompat.shadowPass()) {
+                glassQueued = verticesQueued || hasTranslucentBatches() && !(entity instanceof jp.ngt.rtm.entity.train.EntityTrainBase);
                 for (int pass = 2; pass < LEGACY_SCRIPT_PASS_COUNT; pass++) {
                     if (!shouldRenderEmissivePass(entity, pass)) {
                         continue;
@@ -4130,6 +4161,7 @@ public final class MqoModelLoader {
                             ? net.minecraft.client.renderer.LightTexture.FULL_BRIGHT : packedLight;
                     renderAllGroupsEmissive(poseStack, buffer, emissiveLight, overlay, pass, groupFilter, groupTransform);
                 }
+                glassQueued = false;
             }
         }
 
@@ -4521,6 +4553,24 @@ public final class MqoModelLoader {
         public void emit(com.portofino.realtrainmodunofficial.client.render.StaticMesh.Writer writer) {
             for (Batch batch : this.parts) {
                 batch.emit(this.glass, writer);
+            }
+        }
+
+        @Override
+        public void emitForShaderPack(com.portofino.realtrainmodunofficial.client.render.StaticMesh.Writer writer, boolean quads) {
+            for (Batch batch : this.parts) {
+                if (quads == batch.hasVaryingNormals()) {
+                    continue;
+                }
+                if (quads) {
+                    for (int i = 0; i < batch.vertexCount; i++) {
+                        Batch.emitVertex(writer, batch.data, i);
+                    }
+                } else {
+                    for (int index : batch.triangleIndices()) {
+                        Batch.emitVertex(writer, batch.data, index);
+                    }
+                }
             }
         }
     }

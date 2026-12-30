@@ -194,10 +194,22 @@ public final class VehicleScriptRenderers {
             InteriorLighting.Snapshot interior) {}
     private static final java.util.List<BakedAlpha> BAKED_ALPHA_QUEUE = new java.util.ArrayList<>();
 
+    /** 窓は、車両を全部描いた後にまとめて描く。 */
+    private static boolean deferGlass() {
+        return levelRenderActive && !com.portofino.realtrainmodunofficial.client.ShaderCompat.shadowPass();
+    }
+
+    private static boolean drawingGlass;
+
+    /** 溜めた窓を描いている最中か。並びは決まっているので、影 mod 使用中でもメッシュで描ける。 */
+    public static boolean drawingGlass() {
+        return drawingGlass;
+    }
+
     /** Unscripted vehicles need the same terrain-before-… */
     public static boolean deferBakedAlpha(PoseStack pose,
             java.util.function.BiConsumer<PoseStack,MultiBufferSource> draw) {
-        if (!levelRenderActive || com.portofino.realtrainmodunofficial.client.ShaderCompat.active()) return false;
+        if (!deferGlass()) return false;
         PoseStack copy=new PoseStack();
         copy.last().pose().set(pose.last().pose());
         copy.last().normal().set(pose.last().normal());
@@ -217,11 +229,7 @@ public final class VehicleScriptRenderers {
                                            MqoModelLoader.MqoModel model, PolygonModel graph,
                                            java.util.Set<String> excluded, Object entity,
                                            java.util.Set<String> defaultTexPaths) {
-        if (!levelRenderActive) {
-            return false;
-        }
-        // ★ in use rear (set )
-        if (com.portofino.realtrainmodunofficial.client.ShaderCompat.active()) {
+        if (!deferGlass()) {
             return false;
         }
         PoseStack.Pose pose = poseStack.last();
@@ -241,6 +249,15 @@ public final class VehicleScriptRenderers {
     /** vehicle translucentpath RailDrawQueue rail rear call */
     static void flushDeferredTranslucent() {
         levelRenderActive = false;
+        drawingGlass = true;
+        try {
+            drawDeferredTranslucent();
+        } finally {
+            drawingGlass = false;
+        }
+    }
+
+    private static void drawDeferredTranslucent() {
         if (TRANSLUCENT_QUEUE.isEmpty() && BAKED_ALPHA_QUEUE.isEmpty()) {
             return;
         }
@@ -394,10 +411,14 @@ public final class VehicleScriptRenderers {
         private boolean renderRealWithSelection(Object entity, float partialTick, PoseStack poseStack,
                                    MultiBufferSource buffer, int packedLight, int packedOverlay,
                                    MqoModelLoader.MqoModel bodyModel) {
+            boolean shadow = com.portofino.realtrainmodunofficial.client.ShaderCompat.shadowPass();
             // ActionParts for: model → (original PICK path …
-            com.portofino.realtrainmodunofficial.client.ActionPartsPicker.record(entity, null, this.renderer);
+            if (!shadow) {
+                com.portofino.realtrainmodunofficial.client.ActionPartsPicker.record(entity, null, this.renderer);
+            }
             // Legacy behavior.
             GLRecorder normal = record(entity, RenderPass.NORMAL.id, partialTick);
+            MqoModelLoader.verticesQueued = false;
             // 通常パスで何も描かないスクリプトも、発光・半透明パスは実行する。
             if (normal == null || !normal.hasGeometry() && this.renderer.failedInPass(RenderPass.NORMAL.id)) {
                 return false;
@@ -405,6 +426,17 @@ public final class VehicleScriptRenderers {
             PolygonModel graph = this.modelObject != null ? this.modelObject.model : null;
             // Legacy behavior.
             java.util.Set<String> excluded = exclusionPartsOf(entity);
+            if (shadow) {
+                // 灯火・行先・計器は車体に重なっていて影の形を変えないので、車体と窓だけを描く。
+                replay(normal, poseStack, buffer, packedLight, packedOverlay, bodyModel, graph,
+                        RenderPass.NORMAL.id, excluded);
+                GLRecorder glass = record(entity, RenderPass.TRANSPARENT.id, partialTick);
+                if (glass != null && glass.hasGeometry()) {
+                    replay(glass, poseStack, buffer, packedLight, packedOverlay, bodyModel, graph,
+                            RenderPass.TRANSPARENT.id, excluded);
+                }
+                return true;
+            }
             // ★emissivepath (RenderPass.LIGHT)
             GLRecorder preLight0 = recordLight0IfNeeded(entity, partialTick, bodyModel);
             java.util.Set<String> coveredGroups = groupsDrawnBy(preLight0);
@@ -458,9 +490,11 @@ public final class VehicleScriptRenderers {
         private static final boolean FLUSH_BETWEEN_PASSES = false;
 
         private static void flushBatch(MultiBufferSource buffer) {
-            if (!FLUSH_BETWEEN_PASSES && !com.portofino.realtrainmodunofficial.client.ShaderCompat.active()) {
+            if (!FLUSH_BETWEEN_PASSES && !(com.portofino.realtrainmodunofficial.client.ShaderCompat.active()
+                    && MqoModelLoader.verticesQueued)) {
                 return;
             }
+            MqoModelLoader.verticesQueued = false;
             if (buffer instanceof MultiBufferSource.BufferSource source) {
                 source.endBatch();
             }
@@ -828,10 +862,16 @@ public final class VehicleScriptRenderers {
         jp.ngt.ngtlib.renderer.LegacyRenderState.Snapshot prevPlayback = jp.ngt.ngtlib.renderer.LegacyRenderState.playback();
         jp.ngt.ngtlib.renderer.LegacyRenderState.Snapshot lastState = prevPlayback;
         try(var matrices=new LegacyMatrixPlayback(poseStack,buffer)) {
+        StaticMesh.beginScope();
+        try {
         for (GLRecorder.Cmd cmd : rec.getCommands()) {
             if (cmd.state != lastState) {
                 jp.ngt.ngtlib.renderer.LegacyRenderState.setPlayback(cmd.state);
                 lastState = cmd.state;
+            }
+            switch (cmd.op) {
+                case COLOR_MASK, PROJECTION, DRAW_TEXT, RENDER_GUI_ITEM, RENDER_ITEM, DRAW_TESS, RENDER_BLOCK -> StaticMesh.closeRun();
+                default -> { }
             }
             switch (cmd.op) {
                 case PUSH -> {
@@ -948,6 +988,9 @@ public final class VehicleScriptRenderers {
                     }
                 }
             }
+        }
+        } finally {
+            StaticMesh.endScope();
         }
         } finally {
             if (lastState != prevPlayback) {
@@ -1134,6 +1177,14 @@ public final class VehicleScriptRenderers {
         float[] flat;
         long verifiedTick = Long.MIN_VALUE;
         final StaticMesh mesh = new StaticMesh();
+        private FlatGroupSource source;
+
+        FlatGroupSource source(boolean smoothing) {
+            if (this.source == null || this.source.flat() != this.flat || this.source.smoothing() != smoothing) {
+                this.source = new FlatGroupSource(this.flat, smoothing);
+            }
+            return this.source;
+        }
     }
 
     /** drawModelGroup for vertexcache (smoothing/flat separated, verified at most once per tick) */
@@ -1213,32 +1264,43 @@ public final class VehicleScriptRenderers {
         boolean normalPass = legacyPass == RenderPass.NORMAL.id;
         boolean cull = MqoModelLoader.shouldCullModelFaces(null);
         boolean blend = !normalPass;
-        var mode=com.portofino.realtrainmodunofficial.client.model.LegacyIrisGeometry.useTriangles(com.portofino.realtrainmodunofficial.client.ShaderCompat.active(), smoothing) ? com.mojang.blaze3d.vertex.VertexFormat.Mode.TRIANGLES : com.mojang.blaze3d.vertex.VertexFormat.Mode.QUADS;
-        RenderType groupType = LegacyRenderTypes.select(
-            cull ? RtmuRenderTypes.entityCutoutTriangles(tex) : RtmuRenderTypes.entityCutoutNoCullTriangles(tex),
-            tex,blend,cull,true,mode);
-        if (legacyPass < 2 && com.portofino.realtrainmodunofficial.client.DeferredTranslucentRenderer.currentVehicle() != null) {
-            groupType = LegacyRenderTypes.vehicle(groupType,tex,blend,cull,true,
-                mode,LegacyColorBuffer.alpha(buffer,(int)(colA*255))/255F);
-        }
-        if (overlay == net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY
+        boolean vehicle = legacyPass < 2
+            && com.portofino.realtrainmodunofficial.client.DeferredTranslucentRenderer.currentVehicle() != null;
+        if (!vehicle && overlay == net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY
                 && !com.portofino.realtrainmodunofficial.client.ShaderCompat.active()
                 && !MqoModelLoader.captureMode) {
             float[] tint = new float[4];
             LegacyColorBuffer.modulate(buffer, colR, colG, colB, colA, tint);
-            boolean vehicle = legacyPass < 2
-                && com.portofino.realtrainmodunofficial.client.DeferredTranslucentRenderer.currentVehicle() != null;
-            if (entry.mesh.draw(out -> {
-                        for (int index : cachedTriIndices(flat)) {
-                            int p = index * 8;
-                            out.vertex(flat[p], flat[p + 1], flat[p + 2], flat[p + 3], flat[p + 4],
-                                flat[p + 5], flat[p + 6], flat[p + 7]);
-                        }
-                    }, vehicle ? groupType : LegacyRenderTypes.mesh(tex, blend, cull),
+            if (entry.mesh.draw(entry.source(smoothing), LegacyRenderTypes.mesh(tex, blend, cull),
                     poseStack, light, tint[0], tint[1], tint[2], tint[3])) {
                 return;
             }
         }
+        var mode=com.portofino.realtrainmodunofficial.client.model.LegacyIrisGeometry.useTriangles(com.portofino.realtrainmodunofficial.client.ShaderCompat.active(), smoothing) ? com.mojang.blaze3d.vertex.VertexFormat.Mode.TRIANGLES : com.mojang.blaze3d.vertex.VertexFormat.Mode.QUADS;
+        RenderType groupType = LegacyRenderTypes.select(
+            cull ? RtmuRenderTypes.entityCutoutTriangles(tex) : RtmuRenderTypes.entityCutoutNoCullTriangles(tex),
+            tex,blend,cull,true,mode);
+        if (vehicle) {
+            groupType = LegacyRenderTypes.vehicle(groupType,tex,blend,cull,true,
+                mode,LegacyColorBuffer.alpha(buffer,(int)(colA*255))/255F);
+        }
+        if (overlay == net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY
+                && StaticMesh.usable()
+                && !(com.portofino.realtrainmodunofficial.client.ShaderCompat.active()
+                    && !LegacyRenderTypes.isOpaque(groupType)
+                    && !drawingGlass
+                    && !com.portofino.realtrainmodunofficial.client.ShaderCompat.shadowPass())
+                && !MqoModelLoader.captureMode) {
+            float[] tint = new float[4];
+            LegacyColorBuffer.modulate(buffer, colR, colG, colB, colA, tint);
+            if (entry.mesh.draw(entry.source(smoothing),
+                    vehicle || com.portofino.realtrainmodunofficial.client.ShaderCompat.active() ? groupType : LegacyRenderTypes.mesh(tex, blend, cull),
+                    poseStack, light, tint[0], tint[1], tint[2], tint[3])) {
+                return;
+            }
+        }
+        StaticMesh.closeRun();
+        MqoModelLoader.verticesQueued = true;
         VertexConsumer vc = LegacyShaderAttributes.wrap(buffer.getBuffer(groupType));
         PoseStack.Pose pose = poseStack.last();
         Matrix4f mat = pose.pose();
@@ -1255,6 +1317,34 @@ public final class VehicleScriptRenderers {
         for (int submitted = 0; submitted < submitCount; submitted++) {
             int index = useQuads ? submitted : indices[submitted];
             emitVertex(vc, mat, nm, flat, index * 8, cr, cg, cb, ca, overlay, light);
+        }
+    }
+
+    private record FlatGroupSource(float[] flat, boolean smoothing) implements StaticMesh.Source {
+        @Override
+        public void emit(StaticMesh.Writer out) {
+            for (int index : cachedTriIndices(this.flat)) {
+                this.vertex(out, index * 8);
+            }
+        }
+
+        @Override
+        public void emitForShaderPack(StaticMesh.Writer out, boolean quads) {
+            if (quads == this.smoothing) {
+                return;
+            }
+            if (!quads) {
+                this.emit(out);
+                return;
+            }
+            for (int p = 0; p < this.flat.length; p += 8) {
+                this.vertex(out, p);
+            }
+        }
+
+        private void vertex(StaticMesh.Writer out, int p) {
+            out.vertex(this.flat[p], this.flat[p + 1], this.flat[p + 2], this.flat[p + 3], this.flat[p + 4],
+                this.flat[p + 5], this.flat[p + 6], this.flat[p + 7]);
         }
     }
 
