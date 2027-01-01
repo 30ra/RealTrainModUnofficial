@@ -33,6 +33,11 @@ public final class RailScriptRenderers {
     /** 1 フレームで組み立てに使う時間 */
     private static final long BUILD_BUDGET_NANOS = 4_000_000L;
 
+    private static final boolean STATS = Boolean.getBoolean("rtmu.rail.stats");
+    private static final boolean CACHE_PATHS = !Boolean.getBoolean("rtmu.rail.disablePaths");
+    private static final boolean SHARE_SAMPLES = !Boolean.getBoolean("rtmu.rail.disableSamples");
+    private static final boolean RELIGHT = !Boolean.getBoolean("rtmu.rail.disableRelight");
+    private static long relights, checks, changedParts, bakes, lightNanos, bakeNanos, overruns;
     private static int frame;
     private static long buildNanos;
     private static Level lastLevel;
@@ -76,8 +81,10 @@ public final class RailScriptRenderers {
         boolean stale = true;
         boolean meshDirty = true;
         int retryFrame = Integer.MIN_VALUE;
-        int bakedLight;
+        int bakedLight, bakedOverlay, meshVersion;
+        boolean canRelight;
         long scriptLight;
+        RailSamples samples;
         /** 動く部分の記録 */
         ScriptRecorder.Slot dynamic = new ScriptRecorder.Slot();
 
@@ -103,6 +110,15 @@ public final class RailScriptRenderers {
     }
 
     public static void beginFrame() {
+        if (STATS && frame > 0) {
+            if (buildNanos > BUILD_BUDGET_NANOS) overruns++;
+            if (frame % 240 == 0) {
+                RealTrainModUnofficial.LOGGER.info(
+                    "[RTMU] 240 frames: checks={}, changed={}, bakes={}, relights={}, lightUs={}, bakeUs={}, overBudget={}",
+                    checks, changedParts, bakes, relights, lightNanos / 1000, bakeNanos / 1000, overruns);
+                checks = changedParts = relights = bakes = lightNanos = bakeNanos = overruns = 0;
+            }
+        }
         frame++;
         buildNanos = 0L;
         Level level = Minecraft.getInstance().level;
@@ -164,7 +180,12 @@ public final class RailScriptRenderers {
             buildNanos += System.nanoTime() - start;
         } else if (state.checkLight && part.recorder != null && !part.stale
                 && !com.portofino.realtrainmodunofficial.client.ShaderCompat.shadowPass()) {
+            long started = STATS ? System.nanoTime() : 0;
             refreshLight(core, maps, part);
+            if (STATS) {
+                checks++;
+                lightNanos += System.nanoTime() - started;
+            }
         }
 
         if (part.recorder != null && part.recorder.hasGeometry()) {
@@ -182,6 +203,8 @@ public final class RailScriptRenderers {
             renderer.currentRailIndex = index;
             part.model.recordOnce(recorder, MaterialPass.SOLID, true, () -> renderer.renderRailStatic(core, 0.0D, 0.0D, 0.0D, partialTick, 0));
             part.recorder = recorder;
+            part.samples = null;
+            part.canRelight = false;
             part.stale = false;
             part.meshDirty = true;
             part.scriptLight = recorder.hasScriptBrightness() ? lightAlong(core.getLevel(), maps) : 0L;
@@ -197,7 +220,11 @@ public final class RailScriptRenderers {
     /** 明るさだけ変わった時 */
     private static void refreshLight(TileEntityLargeRailCore core, RailMap[] maps, Part part) {
         Level level = core.getLevel();
-        if (part.recorder.resampleBrightness((x, y, z) -> RailPartsRenderer.sampleBrightness(level, x, y, z))) {
+        if (part.samples == null) {
+            part.samples = SHARE_SAMPLES ? RailSamples.prepare(part.recorder) : RailSamples.DIRECT;
+        }
+        if (part.samples.refresh(part.recorder, level)) {
+            if (STATS) changedParts++;
             part.meshDirty = true;
         }
         if (part.recorder.hasScriptBrightness()) {
@@ -217,6 +244,11 @@ public final class RailScriptRenderers {
                 continue;
             }
             int split = Mth.clamp((int) map.getLength(), 1, 256);
+            if (CACHE_PATHS && map.getClass() == jp.ngt.rtm.rail.util.RailMapBasic.class) {
+                var basic = (jp.ngt.rtm.rail.util.RailMapBasic) map;
+                hash = basic.lightPath(split).apply(hash, at -> LevelRenderer.getLightColor(level, at));
+                continue;
+            }
             for (int i = 0; i <= split; i++) {
                 double[] point = map.getRailPos(split, i);
                 pos.set(Mth.floor(point[1]), Mth.floor(map.getRailHeight(split, i) + 0.25D), Mth.floor(point[0]));
@@ -232,8 +264,21 @@ public final class RailScriptRenderers {
             && !com.portofino.realtrainmodunofficial.client.ShaderCompat.shadowPass();
         if ((part.mesh == null || part.meshDirty || lightChanged) && buildNanos < BUILD_BUDGET_NANOS) {
             long start = System.nanoTime();
-            List<MeshCapture.Section> baked = bake(part, packedLight, packedOverlay);
-            part.closeMesh();
+            int version = part.model.mesh == null ? 0 : part.model.mesh.version();
+            boolean reuse = part.mesh != null && part.canRelight && !part.stale
+                && part.bakedOverlay == packedOverlay && part.meshVersion == version;
+            List<MeshCapture.Section> baked = reuse ? RailRelight.update(part.mesh, packedLight)
+                : bake(part, packedLight, packedOverlay);
+            if (STATS) {
+                if (reuse) relights++; else bakes++;
+                bakeNanos += System.nanoTime() - start;
+            }
+            if (reuse) {
+                for (int i = 0; i < baked.size(); i++)
+                    if (part.mesh.get(i) != baked.get(i)) RailwayRenderer.retire(part.mesh.get(i));
+            } else part.closeMesh();
+            part.bakedOverlay = packedOverlay;
+            part.meshVersion = version;
             part.mesh = baked;
             part.meshDirty = false;
             part.bakedLight = packedLight;
@@ -248,11 +293,23 @@ public final class RailScriptRenderers {
 
     private static List<MeshCapture.Section> bake(Part part, int packedLight, int packedOverlay) {
         MeshCapture.Source source = new MeshCapture.Source();
+        part.canRelight = false;
+        source.trackLights = RELIGHT;
         // エンジンを通さず頂点を受け取る
         boolean previous = RailwayRenderer.bypass(true);
         try {
             part.model.replayOnce(part.recorder, MaterialPass.SOLID, 0, new Brush(new PoseStack(), source, packedLight, packedOverlay));
-            return source.upload();
+            var sections = source.upload();
+            part.canRelight = source.trackLights && !sections.isEmpty();
+            for (var section : sections) {
+                var sink = section.vertices();
+                if (!part.canRelight || sink.ranges == null || !sink.ranges.matches(sink, packedLight)) {
+                    part.canRelight = false;
+                    break;
+                }
+            }
+            if (!part.canRelight) for (var section : sections) section.vertices().ranges = null;
+            return sections;
         } catch (RuntimeException e) {
             RealTrainModUnofficial.LOGGER.warn("Rail mesh bake failed for {}", part.definition.getId(), e);
             return List.of();

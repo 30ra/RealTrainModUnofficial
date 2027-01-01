@@ -18,11 +18,18 @@ public final class MeshCapture {
     }
 
     public static final class Source implements MultiBufferSource {
+        boolean trackLights;
+        jp.ngt.ngtlib.renderer.GLRecorder.Cmd lightCommand;
         private final Map<RenderType, Sink> sinks = new LinkedHashMap<>();
 
         @Override
         public VertexConsumer getBuffer(RenderType renderType) {
-            return sinks.computeIfAbsent(renderType, t -> new Sink());
+            Sink sink = sinks.computeIfAbsent(renderType, t -> new Sink());
+            if (trackLights) {
+                if (sink.ranges == null) sink.ranges = new RailRelight();
+                sink.ranges.begin(sink.count, lightCommand);
+            }
+            return sink;
         }
 
         /** 作り直し用の元データだけ残す */
@@ -77,6 +84,7 @@ public final class MeshCapture {
             }
         }
 
+        RailRelight ranges;
         float[] data;
         int[] meta;
         Sink() { this(4096); }

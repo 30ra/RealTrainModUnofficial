@@ -51,6 +51,7 @@ final class ScriptReplay {
         float red, green, blue, alpha;
         /** 負なら周りの明るさ */
         int light;
+        GLRecorder.Cmd lightCommand;
         /** 画面に直接置く */
         boolean absolute;
         /** 材質の順番 */
@@ -104,6 +105,13 @@ final class ScriptReplay {
         try {
             for (int i = 0; i < plan.size; i++) {
                 Step step = plan.steps.get(i);
+                if (brush.buffer instanceof MeshCapture.Source capture && capture.trackLights) {
+                    capture.lightCommand = step.lightCommand;
+                    capture.trackLights = step.command.state != null && (step.run != null
+                        ? !step.run.pieces().geometry.hasVertexLight
+                        : step.command.payload instanceof GroupObject
+                            || step.command.payload instanceof GLRecorder.TessDraw tess && tess.lights == null);
+                }
                 if (step.command.state == null) {
                     if (screen == null) screen = new ScriptScreen(brush.buffer);
                     screen.apply(step.command);
@@ -137,6 +145,7 @@ final class ScriptReplay {
         var matrix = new Matrix4f();
         boolean absolute = false, screen = false;
         int depth = 0, light = -1;
+        GLRecorder.Cmd lightCommand = null;
         float red = 1, green = 1, blue = 1, alpha = target.look.alpha;
         ResourceLocation texture = null;
         for (var command : recorder.getCommands()) {
@@ -176,7 +185,10 @@ final class ScriptReplay {
                     blue = command.c;
                     alpha = command.d;
                 }
-                case BRIGHTNESS -> light = (int) command.a;
+                case BRIGHTNESS -> {
+                    light = (int) command.a;
+                    lightCommand = light < 0 ? null : command;
+                }
                 case BIND_TEXTURE -> texture = (ResourceLocation) command.payload;
                 case LOAD_NAME -> { }
                 default -> {
@@ -192,6 +204,7 @@ final class ScriptReplay {
                         step.blue = blue;
                         step.alpha = alpha;
                         step.light = light;
+                        step.lightCommand = lightCommand;
                     }
                 }
             }

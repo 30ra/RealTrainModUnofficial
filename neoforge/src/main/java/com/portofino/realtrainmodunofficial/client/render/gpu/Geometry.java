@@ -23,6 +23,7 @@ public final class Geometry {
     final int firstPiece;
     /** 頂点の α が全部 255 */
     final boolean solidColors;
+    public final boolean hasVertexLight;
     private final Vector4f[] bounds;
     private final ArrayList<View> views = new ArrayList<>(4);
     int vertexStart = -1, indexStart;
@@ -48,7 +49,12 @@ public final class Geometry {
         offsets[source.pieces] = source.indexCount / 3;
         this.firstPiece = firstPiece;
         boolean solid = true;
-        for (int i = 6; i < vertices.length; i += VERTEX_INTS) solid &= vertices[i] >>> 24 == 255;
+        boolean lit = false;
+        for (int i = 6; i < vertices.length; i += VERTEX_INTS) {
+            solid &= vertices[i] >>> 24 == 255;
+            lit |= vertices[i + 1] >>> 16 != 0;
+        }
+        hasVertexLight = lit;
         solidColors = solid;
         bounds = new Vector4f[source.pieces];
         for (int i = 0; i < bounds.length; i++) bounds[i] = sphere(offsets[i] * 3, offsets[i + 1] * 3);

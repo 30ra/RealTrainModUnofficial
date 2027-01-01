@@ -45,7 +45,18 @@ public class RailMapBasic extends RailMap {
         this.createLine();
     }
 
+    private transient RailLightPath lightPath;
+
+    /** Reuse only geometry. Light itself is read on every visit. */
+    public final RailLightPath lightPath(int splits) {
+        if (lightPath == null || !lightPath.matches(this, splits)) {
+            lightPath = new RailLightPath(this, splits);
+        }
+        return lightPath;
+    }
+
     protected void createLine() {
+        lightPath = null;
         double x0 = this.startRP.posX;
         double y0 = this.startRP.posY;
         double z0 = this.startRP.posZ;

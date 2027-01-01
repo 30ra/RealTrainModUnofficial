@@ -5,6 +5,7 @@ import java.util.Random;
 /** エンジンの絵が 1 枚ずつ描いた時と同じかの確認 */
 public final class RailwayMeshRegression {
     public static void main(String[] args) {
+        com.portofino.realtrainmodunofficial.client.render.RailLightingRegression.verify();
         indexing();
         for (AlphaTest test : new AlphaTest[]{AlphaTest.OPAQUE, AlphaTest.GLASS, AlphaTest.CUTOUT}) {
             for (int seed = 0; seed < 40; seed++) sameImage(test, new Random(seed));
